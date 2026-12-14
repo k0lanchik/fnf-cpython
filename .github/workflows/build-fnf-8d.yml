@@ -1,0 +1,397 @@
+name: Build FNF 8D APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      fnf_ref:
+        description: "FNF v-slice tag/branch (default: v0.8.7)"
+        required: true
+        default: "v0.8.7"
+      rotation_hz:
+        description: "8D rotation speed in Hz (0.0833 = one revolution per 12 seconds)"
+        required: true
+        default: "0.0833"
+      reverb:
+        description: "Add stereo widening + short echo (recommended)"
+        type: boolean
+        default: true
+      include_armv7:
+        description: "Also build 32-bit ARM (roughly doubles native build time)"
+        type: boolean
+        default: false
+      audio_scope:
+        description: "Process only gameplay songs, or menu/cutscene music too"
+        type: choice
+        options:
+          - songs
+          - all-music
+        default: songs
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-fnf-8d.yml"
+      - "scripts/**"
+      - "README.md"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fnf8d-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FNF_REF: ${{ github.event.inputs.fnf_ref || 'v0.8.7' }}
+  ROTATION_HZ: ${{ github.event.inputs.rotation_hz || '0.0833' }}
+  REVERB: ${{ github.event.inputs.reverb || 'true' }}
+  INCLUDE_ARMV7: ${{ github.event.inputs.include_armv7 || 'false' }}
+  AUDIO_SCOPE: ${{ github.event.inputs.audio_scope || 'songs' }}
+
+jobs:
+  build:
+    name: Build 8D APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: >-
+            platform-tools
+            build-tools;36.0.0
+            platforms;android-36
+            build-tools;35.0.0
+            platforms;android-35
+            platforms;android-29
+
+      - name: Setup Android NDK r29
+        id: ndk
+        uses: nttld/setup-ndk@v1.6.0
+        with:
+          ndk-version: r29
+
+      - name: Setup Haxe 4.3.7
+        uses: krdlab/setup-haxe@v2.1.1
+        with:
+          haxe-version: 4.3.7
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Export build environment
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          NDK_ROOT="${{ steps.ndk.outputs.ndk-path }}"
+          test -d "$SDK_ROOT"
+          test -d "$NDK_ROOT"
+
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+            echo "ANDROID_SDK=$SDK_ROOT"
+            echo "ANDROID_NDK_ROOT=$NDK_ROOT"
+            echo "ANDROID_NDK_HOME=$NDK_ROOT"
+            echo "ANDROID_SETUP=true"
+            echo "JAVA_HOME=$JAVA_HOME"
+            echo "HXCPP_COMPILE_CACHE=$RUNNER_TEMP/hxcpp_cache"
+            echo "HXCPP_CACHE_MB=4096"
+            echo "GRADLE_USER_HOME=$HOME/.gradle"
+          } >> "$GITHUB_ENV"
+
+          if [[ "$INCLUDE_ARMV7" == "true" ]]; then
+            echo "LIME_ARCH=arm64+armv7" >> "$GITHUB_ENV"
+          else
+            echo "LIME_ARCH=arm64" >> "$GITHUB_ENV"
+          fi
+
+          mkdir -p "$RUNNER_TEMP/hxcpp_cache"
+          haxe -version
+          java -version
+          sdkmanager --version || true
+          echo "SDK: $SDK_ROOT"
+          echo "NDK: $NDK_ROOT"
+
+      - name: Clone FNF v-slice and assets
+        run: |
+          set -euo pipefail
+          git config --global advice.detachedHead false
+          git clone --depth 1 --branch "$FNF_REF" --no-recurse-submodules \
+            https://github.com/FunkinCrew/Funkin.git fnf
+          echo "FNF commit: $(git -C fnf rev-parse --short HEAD)"
+
+          # Public assets submodule. This is the big download (several GB).
+          git -C fnf submodule update --init --depth 1 assets
+
+          # The art submodule is ~1 GB, but only icons + two files are needed.
+          ART_SHA="$(git -C fnf ls-tree HEAD art | awk '{print $3}')"
+          if [[ -n "$ART_SHA" ]]; then
+            git clone --filter=blob:none --no-checkout --depth 1 \
+              https://github.com/FunkinCrew/Funkin.art.git fnf/art
+            git -C fnf/art fetch --depth 1 --filter=blob:none origin "$ART_SHA"
+            git -C fnf/art config core.sparseCheckout true
+            printf '%s\n' '/icons/' '/readme.txt' '/touchHereToPlay.png' \
+              > fnf/art/.git/info/sparse-checkout
+            git -C fnf/art checkout -q FETCH_HEAD
+            echo "Art commit: $ART_SHA"
+          else
+            git -C fnf submodule update --init --depth 1 art
+          fi
+
+          test -f fnf/assets/songs/bopeebo/Inst.ogg
+          test -f fnf/art/touchHereToPlay.png
+          test -d fnf/art/icons/android
+
+      - name: Patch app metadata and create signing key
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          owner = os.environ["GITHUB_REPOSITORY_OWNER"].lower()
+          owner = re.sub(r"[^a-z0-9]", "", owner) or "user"
+          if owner[0].isdigit():
+              owner = "u" + owner
+          package = f"com.{owner}.fnf8d"
+
+          path = pathlib.Path("fnf/project.hxp")
+          text = path.read_text()
+          text, n = re.subn(
+              r'static final PACKAGE_NAME:String = "me\.funkin\.fnf";',
+              f'static final PACKAGE_NAME:String = "{package}";',
+              text,
+          )
+          assert n == 1, "could not patch PACKAGE_NAME"
+          text, n = re.subn(
+              r'static final TITLE:String = "Friday Night Funkin\'";',
+              'static final TITLE:String = "Friday Night Funkin\' 8D";',
+              text,
+          )
+          assert n == 1, "could not patch TITLE"
+          text, n = re.subn(
+              r'static final TITLE_MOBILE:String = "FNF";',
+              'static final TITLE_MOBILE:String = "FNF 8D";',
+              text,
+          )
+          assert n == 1, "could not patch TITLE_MOBILE"
+          path.write_text(text)
+          print(f"Patched project.hxp: {package}")
+          PY
+
+          KEY_PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -noprompt \
+            -keystore fnf/android.keystore \
+            -storetype PKCS12 \
+            -alias fnf8d \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$KEY_PASS" -keypass "$KEY_PASS" \
+            -dname "CN=FNF 8D Build, OU=Build, O=FNF8D, L=NA, ST=NA, C=US" \
+            > /dev/null 2>&1
+          chmod 600 fnf/android.keystore
+
+          cat > fnf/.env <<EOF
+          KEYSTORE_PATH=$(realpath fnf/android.keystore)
+          KEYSTORE_ALIAS=fnf8d
+          KEYSTORE_PASSWORD=$KEY_PASS
+          EOF
+
+          echo "Created release signing key."
+
+      - name: Apply 8D audio
+        run: |
+          set -euo pipefail
+          REVERB_FLAG=1
+          [[ "$REVERB" == "false" ]] && REVERB_FLAG=0
+          bash scripts/apply_8d_audio.sh fnf "$ROTATION_HZ" "$REVERB_FLAG" "$AUDIO_SCOPE" "$(nproc)"
+
+      - name: Configure Haxe / haxelib / hmm
+        run: |
+          set -euo pipefail
+          haxelib fixrepo --global || true
+          haxelib --debug --never --global install haxelib 4.1.0
+          haxelib --debug --global set haxelib 4.1.0
+          haxelib --global remove haxelib git || true
+          haxelib --global remove hmm || true
+          haxelib --debug --never --global git haxelib \
+            https://github.com/FunkinCrew/haxelib.git funkin-patches --skip-dependencies
+          haxelib --debug --never --global git hmm \
+            https://github.com/FunkinCrew/hmm funkin-patches
+          haxelib version
+
+      - name: Restore haxelib cache
+        id: cache-libs
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: fnf/.haxelib
+          key: fnf8d-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Install Haxe dependencies
+        run: |
+          set -euo pipefail
+          if [[ ! -d fnf/.haxelib ]]; then
+            (cd fnf && haxelib --never newrepo)
+          fi
+          if [[ "${{ steps.cache-libs.outputs.cache-hit }}" != "true" ]]; then
+            (cd fnf && haxelib --global run hmm install -q)
+          else
+            echo "Using cached .haxelib."
+          fi
+          (cd fnf && haxelib list)
+
+      - name: Save haxelib cache
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: fnf/.haxelib
+          key: fnf8d-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Restore Lime Android NDLL cache
+        id: cache-lime
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: fnf/.haxelib/lime/git/ndll/Android
+          key: fnf8d-lime-android-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Initialize Lime native sources
+        if: steps.cache-lime.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git -C fnf/.haxelib/lime/git submodule sync --recursive
+          git -C fnf/.haxelib/lime/git submodule update --init --recursive
+
+      - name: Rebuild Lime for Android
+        if: steps.cache-lime.outputs.cache-hit != 'true'
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          cd fnf
+          ARCH_FLAG="-arm64"
+          if [[ "$INCLUDE_ARMV7" == "true" ]]; then
+            ARCH_FLAG=""
+          fi
+          haxelib run lime rebuild android $ARCH_FLAG -release
+
+      - name: Save Lime Android NDLL cache
+        if: steps.cache-lime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: fnf/.haxelib/lime/git/ndll/Android
+          key: fnf8d-lime-android-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Restore hxcpp compile cache
+        id: cache-hxcpp
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/hxcpp_cache
+          key: fnf8d-hxcpp-${{ runner.os }}-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Build signed release APK
+        id: build
+        timeout-minutes: 240
+        run: |
+          set -euo pipefail
+          cd fnf
+          EXTRA_FLAGS=""
+          if [[ "$INCLUDE_ARMV7" != "true" ]]; then
+            EXTRA_FLAGS="-arm64 -DEXCLUDE_ARMV7"
+          fi
+          DEFINES="-DNO_FEATURE_MOBILE_ADVERTISEMENTS \
+            -DNO_FEATURE_MOBILE_IAP \
+            -DNO_FEATURE_MOBILE_IAR \
+            -DNO_FEATURE_MOBILE_AGESIGNALS \
+            -DNO_FEATURE_NEWGROUNDS \
+            -DNO_FEATURE_FUNKVIS"
+          haxelib run lime build android -v -release $EXTRA_FLAGS $DEFINES
+
+      - name: Save hxcpp compile cache
+        if: always() && steps.cache-hxcpp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/hxcpp_cache
+          key: fnf8d-hxcpp-${{ runner.os }}-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Collect and verify APK
+        id: apk
+        run: |
+          set -euo pipefail
+          APK="$(find fnf/export/release/android -type f -name '*.apk' | head -n 1)"
+          if [[ -z "$APK" ]]; then
+            echo "No APK produced" >&2
+            find fnf/export/release/android -maxdepth 6 -type f | tail -n 50 >&2
+            exit 1
+          fi
+
+          ARCH="arm64"
+          [[ "$INCLUDE_ARMV7" == "true" ]] && ARCH="arm64+armv7"
+          SAFE_REF="$(printf '%s' "$FNF_REF" | tr '/ ' '__')"
+          OUT="dist/FNF-8D-${SAFE_REF}-${ARCH}.apk"
+          mkdir -p dist
+          cp "$APK" "$OUT"
+
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --print-certs "$OUT"
+          sha256sum "$OUT" | tee "$OUT.sha256"
+
+          SIZE="$(du -h "$OUT" | awk '{print $1}')"
+          {
+            echo "apk_path=$OUT"
+            echo "apk_sha256=$(sha256sum "$OUT" | awk '{print $1}')"
+            echo "apk_size=$SIZE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: FNF-8D-${{ env.FNF_REF }}-${{ env.LIME_ARCH }}
+          path: |
+            dist/*.apk
+            dist/*.sha256
+          compression-level: 0
+          retention-days: 3
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="fnf8d-${{ github.run_number }}"
+          TITLE="FNF 8D — ${FNF_REF} (${LIME_ARCH})"
+          NOTES="$(cat <<EOF
+          Friday Night Funkin' v-slice base game with baked-in 8D audio.
+
+          - FNF ref: \`${FNF_REF}\`
+          - Rotation: \`${ROTATION_HZ} Hz\`
+          - Reverb/widening: \`${REVERB}\`
+          - Audio scope: \`${AUDIO_SCOPE}\`
+          - ABIs: \`${LIME_ARCH}\`
+          - SHA-256: \`${{ steps.apk.outputs.apk_sha256 }}\`
+
+          Install on Android 9+ (allow installation from unknown sources if prompted).
+          This is an unsigned-by-FunkinCrew fan build; uninstall the official app first if Android reports a signature conflict.
+          EOF
+          )"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${{ steps.apk.outputs.apk_path }}" "${{ steps.apk.outputs.apk_path }}.sha256" --clobber
+          else
+            gh release create "$TAG" \
+              "${{ steps.apk.outputs.apk_path }}" \
+              "${{ steps.apk.outputs.apk_path }}.sha256" \
+              --title "$TITLE" --notes "$NOTES"
+          fi
+          echo "### APK ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "- release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "- file: \`${{ steps.apk.outputs.apk_path }}\` (${{ steps.apk.outputs.apk_size }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- sha256: \`${{ steps.apk.outputs.apk_sha256 }}\`" >> "$GITHUB_STEP_SUMMARY"
