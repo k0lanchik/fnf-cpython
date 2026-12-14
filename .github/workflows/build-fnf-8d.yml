@@ -57,6 +57,27 @@ jobs:
       - name: Checkout builder repo
         uses: actions/checkout@v7.0.1
 
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2.0.0
+        with:
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          preinstalled-runtimes: false
+          swap-storage: false
+
+      - name: Trim preinstalled Android SDK
+        run: |
+          set -euo pipefail
+          for dir in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk; do
+            if [[ -n "$dir" && -d "$dir" ]]; then
+              sudo rm -rf "$dir/ndk" "$dir/system-images" "$dir/emulator"
+            fi
+          done
+          df -h /
+
       - name: Setup Java 17
         uses: actions/setup-java@v6.3.0
         with:
@@ -191,6 +212,7 @@ jobs:
           PY
 
           KEY_PASS="$(openssl rand -hex 24)"
+          rm -f fnf/android.keystore fnf/.env
           keytool -genkeypair -noprompt \
             -keystore fnf/android.keystore \
             -storetype PKCS12 \
@@ -206,6 +228,7 @@ jobs:
           KEYSTORE_ALIAS=fnf8d
           KEYSTORE_PASSWORD=$KEY_PASS
           EOF
+          chmod 600 fnf/.env
 
           echo "Created release signing key."
 
@@ -230,8 +253,14 @@ jobs:
             https://github.com/FunkinCrew/hmm funkin-patches
           haxelib version
 
+          haxelib --global fixrepo
+          rm -rf fnf/.haxelib
+          (cd fnf && haxelib --never newrepo)
+          echo "Local haxelib repo: $(cd fnf && haxelib config)"
+
       - name: Restore haxelib cache
         id: cache-libs
+        continue-on-error: true
         uses: actions/cache/restore@v6.1.0
         with:
           path: fnf/.haxelib
@@ -240,18 +269,24 @@ jobs:
       - name: Install Haxe dependencies
         run: |
           set -euo pipefail
-          if [[ ! -d fnf/.haxelib ]]; then
-            (cd fnf && haxelib --never newrepo)
-          fi
           if [[ "${{ steps.cache-libs.outputs.cache-hit }}" != "true" ]]; then
             (cd fnf && haxelib --global run hmm install -q)
           else
             echo "Using cached .haxelib."
           fi
+          (cd fnf && haxelib fixrepo)
+          haxelib --global fixrepo
           (cd fnf && haxelib list)
+
+          if [[ ! -f fnf/.haxelib/hxcpp/git/hxcpp.n ]]; then
+            (cd fnf/.haxelib/hxcpp/git/tools/hxcpp && haxe compile.hxml)
+          fi
+
+          mkdir -p fnf/.haxelib/lime/git/ndll/Android
 
       - name: Save haxelib cache
         if: steps.cache-libs.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v6.1.0
         with:
           path: fnf/.haxelib
@@ -259,10 +294,11 @@ jobs:
 
       - name: Restore Lime Android NDLL cache
         id: cache-lime
+        continue-on-error: true
         uses: actions/cache/restore@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Android
-          key: fnf8d-lime-android-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf8d-lime-android-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Initialize Lime native sources
         if: steps.cache-lime.outputs.cache-hit != 'true'
@@ -273,25 +309,33 @@ jobs:
 
       - name: Rebuild Lime for Android
         if: steps.cache-lime.outputs.cache-hit != 'true'
-        timeout-minutes: 90
+        timeout-minutes: 120
         run: |
           set -euo pipefail
           cd fnf
-          ARCH_FLAG="-arm64"
-          if [[ "$INCLUDE_ARMV7" == "true" ]]; then
-            ARCH_FLAG=""
-          fi
-          haxelib run lime rebuild android $ARCH_FLAG -release
+          # Lime's Android target builds its default native architectures (arm64 + armv7).
+          # The APK still contains only the ABIs selected for the game build below.
+          haxelib run lime rebuild android -release
 
       - name: Save Lime Android NDLL cache
         if: steps.cache-lime.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Android
-          key: fnf8d-lime-android-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf8d-lime-android-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Remove unneeded git metadata
+        run: |
+          set -euo pipefail
+          rm -rf fnf/.git/modules/assets fnf/.git/modules/art
+          rm -rf fnf/assets/.git fnf/art/.git
+          rm -rf fnf/.haxelib/lime/git/.git/modules
+          df -h /
 
       - name: Restore hxcpp compile cache
         id: cache-hxcpp
+        continue-on-error: true
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ runner.temp }}/hxcpp_cache
@@ -299,7 +343,7 @@ jobs:
 
       - name: Build signed release APK
         id: build
-        timeout-minutes: 240
+        timeout-minutes: 300
         run: |
           set -euo pipefail
           cd fnf
@@ -307,16 +351,12 @@ jobs:
           if [[ "$INCLUDE_ARMV7" != "true" ]]; then
             EXTRA_FLAGS="-arm64 -DEXCLUDE_ARMV7"
           fi
-          DEFINES="-DNO_FEATURE_MOBILE_ADVERTISEMENTS \
-            -DNO_FEATURE_MOBILE_IAP \
-            -DNO_FEATURE_MOBILE_IAR \
-            -DNO_FEATURE_MOBILE_AGESIGNALS \
-            -DNO_FEATURE_NEWGROUNDS \
-            -DNO_FEATURE_FUNKVIS"
+          DEFINES="-DNO_FEATURE_MOBILE_ADVERTISEMENTS -DNO_FEATURE_MOBILE_IAP -DNO_FEATURE_MOBILE_IAR -DNO_FEATURE_MOBILE_AGESIGNALS -DNO_FEATURE_NEWGROUNDS"
           haxelib run lime build android -v -release $EXTRA_FLAGS $DEFINES
 
       - name: Save hxcpp compile cache
         if: always() && steps.cache-hxcpp.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ runner.temp }}/hxcpp_cache
@@ -326,7 +366,7 @@ jobs:
         id: apk
         run: |
           set -euo pipefail
-          APK="$(find fnf/export/release/android -type f -name '*.apk' | head -n 1)"
+          APK="$(find fnf/export/release/android -type f -name '*.apk' -print -quit)"
           if [[ -z "$APK" ]]; then
             echo "No APK produced" >&2
             find fnf/export/release/android -maxdepth 6 -type f | tail -n 50 >&2
@@ -341,13 +381,24 @@ jobs:
           cp "$APK" "$OUT"
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --print-certs "$OUT"
-          sha256sum "$OUT" | tee "$OUT.sha256"
+          "$APKSIGNER" verify --print-certs "$OUT" | tee /tmp/apksigner.txt
+          grep -q "FNF 8D Build" /tmp/apksigner.txt
+
+          unzip -l "$OUT" > /tmp/apk-contents.txt
+          grep -q 'lib/arm64-v8a/' /tmp/apk-contents.txt
+          if [[ "$INCLUDE_ARMV7" == "true" ]]; then
+            grep -q 'lib/armeabi-v7a/' /tmp/apk-contents.txt
+          elif grep -q 'lib/armeabi-v7a/' /tmp/apk-contents.txt; then
+            echo "Note: APK also contains armeabi-v7a libraries."
+          fi
+
+          APK_SHA256="$(sha256sum "$OUT" | awk '{print $1}')"
+          printf '%s  %s\n' "$APK_SHA256" "$(basename "$OUT")" | tee "$OUT.sha256"
 
           SIZE="$(du -h "$OUT" | awk '{print $1}')"
           {
             echo "apk_path=$OUT"
-            echo "apk_sha256=$(sha256sum "$OUT" | awk '{print $1}')"
+            echo "apk_sha256=$APK_SHA256"
             echo "apk_size=$SIZE"
           } >> "$GITHUB_OUTPUT"
 
@@ -355,7 +406,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: FNF-8D-${{ env.FNF_REF }}-${{ env.LIME_ARCH }}
+          name: FNF-8D-${{ github.run_number }}-${{ env.LIME_ARCH }}
           path: |
             dist/*.apk
             dist/*.sha256
@@ -380,16 +431,17 @@ jobs:
           - SHA-256: \`${{ steps.apk.outputs.apk_sha256 }}\`
 
           Install on Android 9+ (allow installation from unknown sources if prompted).
-          This is an unsigned-by-FunkinCrew fan build; uninstall the official app first if Android reports a signature conflict.
+          The package name is different from the official game, so it installs alongside it.
+          If you already have an older 8D build, uninstall it first: each build is signed with a fresh key.
           EOF
           )"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${{ steps.apk.outputs.apk_path }}" "${{ steps.apk.outputs.apk_path }}.sha256" --clobber
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" \
+              "${{ steps.apk.outputs.apk_path }}" "${{ steps.apk.outputs.apk_path }}.sha256"
           else
-            gh release create "$TAG" \
+            gh release create "$TAG" --title "$TITLE" --notes "$NOTES" --repo "$GITHUB_REPOSITORY" \
               "${{ steps.apk.outputs.apk_path }}" \
-              "${{ steps.apk.outputs.apk_path }}.sha256" \
-              --title "$TITLE" --notes "$NOTES"
+              "${{ steps.apk.outputs.apk_path }}.sha256"
           fi
           echo "### APK ready" >> "$GITHUB_STEP_SUMMARY"
           echo "- release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"

@@ -19,7 +19,7 @@ JOBS="${5:-$(nproc)}"
 command -v ffmpeg  >/dev/null || { echo "ffmpeg not found" >&2; exit 1; }
 command -v ffprobe >/dev/null || { echo "ffprobe not found" >&2; exit 1; }
 
-if ! awk -v hz="$HZ" 'BEGIN { exit !(hz >= 0.01 && hz <= 5.0) }'; then
+if ! [[ "$HZ" =~ ^[0-9]+([.][0-9]+)?$ ]] || ! awk -v hz="$HZ" 'BEGIN { exit !(hz >= 0.01 && hz <= 5.0) }'; then
   echo "Invalid rotation speed '$HZ' Hz (expected 0.01 .. 5.0)" >&2
   exit 1
 fi
@@ -88,7 +88,7 @@ process_one() {
       -vn -sn -dn \
       -af "$FILTER" \
       -ac 2 -ar 44100 \
-      -c:a libvorbis -q:a 5 \
+      -c:a libvorbis -q:a 4 \
       -t "$dur" \
       -map_metadata -1 \
       "$tmp"; then
