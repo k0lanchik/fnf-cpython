@@ -284,8 +284,13 @@ jobs:
           sudo apt-get install -y \
             g++ \
             libx11-dev libxi-dev libxext-dev libxinerama-dev libxrandr-dev \
-            libgl-dev libgl1-mesa-dev \
-            libasound2-dev libpulse-dev \
+            libxcursor-dev libxfixes-dev libxss-dev libxxf86vm-dev \
+            libgl-dev libgl1-mesa-dev libegl-dev libgles-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libdbus-1-dev libudev-dev \
+            libwayland-dev libwayland-bin wayland-protocols \
+            libxkbcommon-dev libdecor-0-dev libdrm-dev \
+            libibus-1.0-dev \
             libvlc-dev libvlccore-dev
 
       - name: Restore Lime host NDLL cache
@@ -294,7 +299,7 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Linux64
-          key: fnf8d-lime-host-v1-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf8d-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Rebuild Lime host NDLL
         if: steps.cache-lime-host.outputs.cache-hit != 'true'
@@ -312,7 +317,7 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Linux64
-          key: fnf8d-lime-host-v1-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf8d-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Apply 8D engine patch
         run: |
