@@ -12,20 +12,13 @@ on:
         required: true
         default: "0.0833"
       reverb:
-        description: "Add stereo widening + short echo (recommended)"
+        description: "Add a short global echo to the rotation (recommended)"
         type: boolean
         default: true
       include_armv7:
         description: "Also build 32-bit ARM (roughly doubles native build time)"
         type: boolean
         default: false
-      audio_scope:
-        description: "Process only gameplay songs, or menu/cutscene music too"
-        type: choice
-        options:
-          - songs
-          - all-music
-        default: songs
   push:
     branches: [main]
     paths:
@@ -45,7 +38,6 @@ env:
   ROTATION_HZ: ${{ github.event.inputs.rotation_hz || '0.0833' }}
   REVERB: ${{ github.event.inputs.reverb || 'true' }}
   INCLUDE_ARMV7: ${{ github.event.inputs.include_armv7 || 'false' }}
-  AUDIO_SCOPE: ${{ github.event.inputs.audio_scope || 'songs' }}
 
 jobs:
   build:
@@ -105,11 +97,6 @@ jobs:
         uses: krdlab/setup-haxe@v2.1.1
         with:
           haxe-version: 4.3.7
-
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Export build environment
         run: |
@@ -232,13 +219,6 @@ jobs:
 
           echo "Created release signing key."
 
-      - name: Apply 8D audio
-        run: |
-          set -euo pipefail
-          REVERB_FLAG=1
-          [[ "$REVERB" == "false" ]] && REVERB_FLAG=0
-          bash scripts/apply_8d_audio.sh fnf "$ROTATION_HZ" "$REVERB_FLAG" "$AUDIO_SCOPE" "$(nproc)"
-
       - name: Configure Haxe / haxelib / hmm
         run: |
           set -euo pipefail
@@ -292,6 +272,11 @@ jobs:
           path: fnf/.haxelib
           key: fnf8d-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
+      - name: Apply 8D engine patch
+        run: |
+          set -euo pipefail
+          python3 scripts/apply_8d_engine.py fnf "$ROTATION_HZ" "$REVERB"
+
       - name: Restore Lime Android NDLL cache
         id: cache-lime
         continue-on-error: true
@@ -316,6 +301,12 @@ jobs:
           # Lime's Android target builds its default native architectures (arm64 + armv7).
           # The APK still contains only the ABIs selected for the game build below.
           haxelib run lime rebuild android -release
+
+      - name: Ensure 8D engine patch survived Lime rebuild
+        if: steps.cache-lime.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          python3 scripts/apply_8d_engine.py fnf "$ROTATION_HZ" "$REVERB"
 
       - name: Save Lime Android NDLL cache
         if: steps.cache-lime.outputs.cache-hit != 'true'
@@ -352,6 +343,9 @@ jobs:
             EXTRA_FLAGS="-arm64 -DEXCLUDE_ARMV7"
           fi
           DEFINES="-DNO_FEATURE_MOBILE_ADVERTISEMENTS -DNO_FEATURE_MOBILE_IAP -DNO_FEATURE_MOBILE_IAR -DNO_FEATURE_MOBILE_AGESIGNALS -DNO_FEATURE_NEWGROUNDS"
+          if [[ "$REVERB" == "true" ]]; then
+            DEFINES="$DEFINES -DFNF8D_ECHO"
+          fi
           haxelib run lime build android -v -release $EXTRA_FLAGS $DEFINES
 
       - name: Save hxcpp compile cache
@@ -421,14 +415,17 @@ jobs:
           TAG="fnf8d-${{ github.run_number }}"
           TITLE="FNF 8D — ${FNF_REF} (${LIME_ARCH})"
           NOTES="$(cat <<EOF
-          Friday Night Funkin' v-slice base game with baked-in 8D audio.
+          Friday Night Funkin' v-slice base game with real-time 8D audio.
 
           - FNF ref: \`${FNF_REF}\`
-          - Rotation: \`${ROTATION_HZ} Hz\`
-          - Reverb/widening: \`${REVERB}\`
-          - Audio scope: \`${AUDIO_SCOPE}\`
+          - Rotation: \`${ROTATION_HZ} Hz\` (one revolution every \`$(awk -v hz="$ROTATION_HZ" 'BEGIN { printf "%.1f", 1 / hz }')\` seconds)
+          - Global echo: \`${REVERB}\`
+          - Coverage: the whole audio engine (music, menus, SFX, mods)
           - ABIs: \`${LIME_ARCH}\`
           - SHA-256: \`${{ steps.apk.outputs.apk_sha256 }}\`
+
+          The effect is applied by OpenAL in real time: the listener rotates around the player's head,
+          so every sound that plays through the game engine participates. Headphones are recommended.
 
           Install on Android 9+ (allow installation from unknown sources if prompted).
           The package name is different from the official game, so it installs alongside it.

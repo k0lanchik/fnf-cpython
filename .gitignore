@@ -2,3 +2,6 @@ dist/
 fnf/
 *.keystore
 .env
+
+__pycache__/
+*.pyc
