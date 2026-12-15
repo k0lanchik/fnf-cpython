@@ -15,6 +15,10 @@ on:
         description: "Add a short global echo to the rotation (recommended)"
         type: boolean
         default: true
+      hrtf:
+        description: "Binaural HRTF rendering (best 8D effect, slightly more CPU)"
+        type: boolean
+        default: true
       include_armv7:
         description: "Also build 32-bit ARM (roughly doubles native build time)"
         type: boolean
@@ -37,6 +41,7 @@ env:
   FNF_REF: ${{ github.event.inputs.fnf_ref || 'v0.8.7' }}
   ROTATION_HZ: ${{ github.event.inputs.rotation_hz || '0.0833' }}
   REVERB: ${{ github.event.inputs.reverb || 'true' }}
+  HRTF: ${{ github.event.inputs.hrtf || 'true' }}
   INCLUDE_ARMV7: ${{ github.event.inputs.include_armv7 || 'false' }}
 
 jobs:
@@ -275,7 +280,7 @@ jobs:
       - name: Apply 8D engine patch
         run: |
           set -euo pipefail
-          python3 scripts/apply_8d_engine.py fnf "$ROTATION_HZ" "$REVERB"
+          python3 scripts/apply_8d_engine.py fnf "$ROTATION_HZ" "$REVERB" "$HRTF"
 
       - name: Restore Lime Android NDLL cache
         id: cache-lime
@@ -306,7 +311,7 @@ jobs:
         if: steps.cache-lime.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          python3 scripts/apply_8d_engine.py fnf "$ROTATION_HZ" "$REVERB"
+          python3 scripts/apply_8d_engine.py fnf "$ROTATION_HZ" "$REVERB" "$HRTF"
 
       - name: Save Lime Android NDLL cache
         if: steps.cache-lime.outputs.cache-hit != 'true'
@@ -419,13 +424,15 @@ jobs:
 
           - FNF ref: \`${FNF_REF}\`
           - Rotation: \`${ROTATION_HZ} Hz\` (one revolution every \`$(awk -v hz="$ROTATION_HZ" 'BEGIN { printf "%.1f", 1 / hz }')\` seconds)
+          - Binaural HRTF: \`${HRTF}\`
           - Global echo: \`${REVERB}\`
           - Coverage: the whole audio engine (music, menus, SFX, mods)
           - ABIs: \`${LIME_ARCH}\`
           - SHA-256: \`${{ steps.apk.outputs.apk_sha256 }}\`
 
           The effect is applied by OpenAL in real time: the listener rotates around the player's head,
-          so every sound that plays through the game engine participates. Headphones are recommended.
+          so every sound that plays through the game engine participates. With HRTF enabled the
+          rotation is rendered as binaural audio, so headphones are strongly recommended.
 
           Install on Android 9+ (allow installation from unknown sources if prompted).
           The package name is different from the official game, so it installs alongside it.

@@ -2,7 +2,7 @@
 """
 Applies the real-time 8D audio engine patch to a cloned FNF v-slice tree.
 
-Two pieces are patched:
+Three pieces are patched:
 
 1. The game gets a FlxBasic plugin that rotates the OpenAL listener around
    the Y axis every frame. Because every sound (music, UI, SFX, mod audio)
@@ -14,15 +14,19 @@ Two pieces are patched:
    participate in the rotation. Optionally, a small global echo is attached
    to every source to add the "space" part of the 8D effect.
 
+3. Lime's AudioManager writes an OpenAL Soft config file. Its stereo encoder
+   is switched from basic panning to HRTF, which renders the rotation as
+   binaural audio ("8D") instead of a plain left/right pan.
+
 Usage:
-    apply_8d_engine.py <fnf-dir> <rotation-hz> <reverb:true|false>
+    apply_8d_engine.py <fnf-dir> <rotation-hz> <reverb:true|false> <hrtf:true|false>
 """
 
 from __future__ import annotations
 
 import argparse
 import pathlib
-import sys
+import re
 
 
 def fail(message: str) -> None:
@@ -191,11 +195,46 @@ def patch_lime(fnf: pathlib.Path, reverb: bool) -> None:
     print(f"Patched {lime_path.relative_to(fnf)} (echo {echo_state})")
 
 
+def patch_audio_config(fnf: pathlib.Path, hrtf: bool) -> None:
+    audio_path = fnf / ".haxelib/lime/git/src/lime/media/AudioManager.hx"
+    if not audio_path.is_file():
+        fail(f"Lime AudioManager not found: {audio_path}")
+
+    text = audio_path.read_text(encoding="utf-8")
+    encoding = "hrtf" if hrtf else "basic"
+    config_version = f"1.1-fnf8d-{encoding}"
+
+    version_pattern = re.compile(r'(private static var AUDIO_CONFIG_VERSION:String = ")[^"]*(";)')
+    text, version_count = version_pattern.subn(
+        lambda match: match.group(1) + config_version + match.group(2),
+        text,
+        count=1,
+    )
+    if version_count != 1:
+        fail("AudioManager config version: pattern not found")
+
+    encoding_pattern = re.compile(r"alConfig\.push\('stereo-encoding=[^']*'\);")
+    text, encoding_count = encoding_pattern.subn(
+        f"alConfig.push('stereo-encoding={encoding}');",
+        text,
+        count=1,
+    )
+    if encoding_count != 1:
+        fail("AudioManager stereo encoding: pattern not found")
+
+    audio_path.write_text(text, encoding="utf-8")
+    print(
+        f"Patched {audio_path.relative_to(fnf)} "
+        f"(stereo-encoding={encoding}, config={config_version})"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("fnf_dir", type=pathlib.Path)
     parser.add_argument("rotation_hz", type=float)
     parser.add_argument("reverb", choices=["true", "false"])
+    parser.add_argument("hrtf", choices=["true", "false"])
     args = parser.parse_args()
 
     if not (0.01 <= args.rotation_hz <= 5.0):
@@ -207,6 +246,7 @@ def main() -> None:
 
     patch_game(fnf, args.rotation_hz)
     patch_lime(fnf, args.reverb == "true")
+    patch_audio_config(fnf, args.hrtf == "true")
 
 
 if __name__ == "__main__":
