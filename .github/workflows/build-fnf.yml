@@ -1,4 +1,4 @@
-name: Build FNF 8D APK
+name: Build FNF APK
 
 on:
   workflow_dispatch:
@@ -7,18 +7,6 @@ on:
         description: "FNF v-slice tag/branch (default: v0.8.7)"
         required: true
         default: "v0.8.7"
-      rotation_hz:
-        description: "8D rotation speed in Hz (0.0833 = one revolution per 12 seconds)"
-        required: true
-        default: "0.0833"
-      reverb:
-        description: "Add a short global echo to the rotation (recommended)"
-        type: boolean
-        default: true
-      hrtf:
-        description: "Binaural HRTF rendering (best 8D effect, slightly more CPU)"
-        type: boolean
-        default: true
       include_armv7:
         description: "Also build 32-bit ARM (roughly doubles native build time)"
         type: boolean
@@ -26,7 +14,7 @@ on:
   push:
     branches: [main]
     paths:
-      - ".github/workflows/build-fnf-8d.yml"
+      - ".github/workflows/build-fnf.yml"
       - "scripts/**"
       - "example_mods/**"
       - "README.md"
@@ -35,19 +23,16 @@ permissions:
   contents: write
 
 concurrency:
-  group: fnf8d-${{ github.ref }}
+  group: fnf-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   FNF_REF: ${{ github.event.inputs.fnf_ref || 'v0.8.7' }}
-  ROTATION_HZ: ${{ github.event.inputs.rotation_hz || '0.0833' }}
-  REVERB: ${{ github.event.inputs.reverb || 'true' }}
-  HRTF: ${{ github.event.inputs.hrtf || 'true' }}
   INCLUDE_ARMV7: ${{ github.event.inputs.include_armv7 || 'false' }}
 
 jobs:
   build:
-    name: Build 8D APK
+    name: Build FNF APK
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
@@ -178,7 +163,7 @@ jobs:
           owner = re.sub(r"[^a-z0-9]", "", owner) or "user"
           if owner[0].isdigit():
               owner = "u" + owner
-          package = f"com.{owner}.fnf8d"
+          package = f"com.{owner}.fnfcpython"
 
           path = pathlib.Path("fnf/project.hxp")
           text = path.read_text()
@@ -188,18 +173,6 @@ jobs:
               text,
           )
           assert n == 1, "could not patch PACKAGE_NAME"
-          text, n = re.subn(
-              r'static final TITLE:String = "Friday Night Funkin\'";',
-              'static final TITLE:String = "Friday Night Funkin\' 8D";',
-              text,
-          )
-          assert n == 1, "could not patch TITLE"
-          text, n = re.subn(
-              r'static final TITLE_MOBILE:String = "FNF";',
-              'static final TITLE_MOBILE:String = "FNF 8D";',
-              text,
-          )
-          assert n == 1, "could not patch TITLE_MOBILE"
           path.write_text(text)
           print(f"Patched project.hxp: {package}")
           PY
@@ -209,16 +182,16 @@ jobs:
           keytool -genkeypair -noprompt \
             -keystore fnf/android.keystore \
             -storetype PKCS12 \
-            -alias fnf8d \
+            -alias fnfcpython \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass "$KEY_PASS" -keypass "$KEY_PASS" \
-            -dname "CN=FNF 8D Build, OU=Build, O=FNF8D, L=NA, ST=NA, C=US" \
+            -dname "CN=FNF CPython Build, OU=Build, O=FNFCPython, L=NA, ST=NA, C=US" \
             > /dev/null 2>&1
           chmod 600 fnf/android.keystore
 
           cat > fnf/.env <<EOF
           KEYSTORE_PATH=$(realpath fnf/android.keystore)
-          KEYSTORE_ALIAS=fnf8d
+          KEYSTORE_ALIAS=fnfcpython
           KEYSTORE_PASSWORD=$KEY_PASS
           EOF
           chmod 600 fnf/.env
@@ -250,7 +223,7 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: fnf/.haxelib
-          key: fnf8d-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Install Haxe dependencies
         run: |
@@ -276,7 +249,7 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: fnf/.haxelib
-          key: fnf8d-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Install Lime host build dependencies
         run: |
@@ -301,7 +274,7 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Linux64
-          key: fnf8d-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Rebuild Lime host NDLL
         if: steps.cache-lime-host.outputs.cache-hit != 'true'
@@ -319,12 +292,7 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Linux64
-          key: fnf8d-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
-
-      - name: Apply 8D engine patch
-        run: |
-          set -euo pipefail
-          python3 scripts/apply_8d_engine.py fnf "$ROTATION_HZ" "$REVERB" "$HRTF"
+          key: fnf-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Restore Lime Android NDLL cache
         id: cache-lime
@@ -332,7 +300,7 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Android
-          key: fnf8d-lime-android-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-lime-android-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Initialize Lime native sources
         if: steps.cache-lime.outputs.cache-hit != 'true'
@@ -351,12 +319,6 @@ jobs:
           # The APK still contains only the ABIs selected for the game build below.
           haxelib run lime rebuild android -release
 
-      - name: Ensure 8D engine patch survived Lime rebuild
-        if: steps.cache-lime.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          python3 scripts/apply_8d_engine.py fnf "$ROTATION_HZ" "$REVERB" "$HRTF"
-
       - name: Apply embedded Python scripting patch
         run: |
           set -euo pipefail
@@ -368,7 +330,7 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Android
-          key: fnf8d-lime-android-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-lime-android-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Remove unneeded git metadata
         run: |
@@ -384,7 +346,7 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ runner.temp }}/hxcpp_cache
-          key: fnf8d-hxcpp-${{ runner.os }}-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-hxcpp-${{ runner.os }}-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Build signed release APK
         id: build
@@ -399,9 +361,6 @@ jobs:
           # Android has no cross-compiled CPython headers/libpython in this workflow yet,
           # so build with embedded Python scripting disabled (vanilla behavior preserved).
           DEFINES="-DNO_FEATURE_MOBILE_ADVERTISEMENTS -DNO_FEATURE_MOBILE_IAP -DNO_FEATURE_MOBILE_IAR -DNO_FEATURE_MOBILE_AGESIGNALS -DNO_FEATURE_NEWGROUNDS -DNO_PYTHON_SCRIPTING"
-          if [[ "$REVERB" == "true" ]]; then
-            DEFINES="$DEFINES -DFNF8D_ECHO"
-          fi
           haxelib run lime build android -v -release $EXTRA_FLAGS $DEFINES
 
       - name: Save hxcpp compile cache
@@ -410,7 +369,7 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ runner.temp }}/hxcpp_cache
-          key: fnf8d-hxcpp-${{ runner.os }}-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-hxcpp-${{ runner.os }}-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Collect and verify APK
         id: apk
@@ -426,13 +385,13 @@ jobs:
           ARCH="arm64"
           [[ "$INCLUDE_ARMV7" == "true" ]] && ARCH="arm64+armv7"
           SAFE_REF="$(printf '%s' "$FNF_REF" | tr '/ ' '__')"
-          OUT="dist/FNF-8D-${SAFE_REF}-${ARCH}.apk"
+          OUT="dist/FNF-${SAFE_REF}-${ARCH}.apk"
           mkdir -p dist
           cp "$APK" "$OUT"
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$OUT" | tee /tmp/apksigner.txt
-          grep -q "FNF 8D Build" /tmp/apksigner.txt
+          grep -q "FNF CPython Build" /tmp/apksigner.txt
 
           unzip -l "$OUT" > /tmp/apk-contents.txt
           grep -q 'lib/arm64-v8a/' /tmp/apk-contents.txt
@@ -456,7 +415,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: FNF-8D-${{ github.run_number }}-${{ env.LIME_ARCH }}
+          name: FNF-${{ github.run_number }}-${{ env.LIME_ARCH }}
           path: |
             dist/*.apk
             dist/*.sha256
@@ -468,26 +427,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="fnf8d-${{ github.run_number }}"
-          TITLE="FNF 8D — ${FNF_REF} (${LIME_ARCH})"
+          TAG="fnf-${{ github.run_number }}"
+          TITLE="FNF v-slice — ${FNF_REF} (${LIME_ARCH})"
           NOTES="$(cat <<EOF
-          Friday Night Funkin' v-slice base game with real-time 8D audio.
+          Friday Night Funkin' v-slice base game build.
 
           - FNF ref: \`${FNF_REF}\`
-          - Rotation: \`${ROTATION_HZ} Hz\` (one revolution every \`$(awk -v hz="$ROTATION_HZ" 'BEGIN { printf "%.1f", 1 / hz }')\` seconds)
-          - Binaural HRTF: \`${HRTF}\`
-          - Global echo: \`${REVERB}\`
-          - Coverage: the whole audio engine (music, menus, SFX, mods)
           - ABIs: \`${LIME_ARCH}\`
           - SHA-256: \`${{ steps.apk.outputs.apk_sha256 }}\`
 
-          The effect is applied by OpenAL in real time: the listener rotates around the player's head,
-          so every sound that plays through the game engine participates. With HRTF enabled the
-          rotation is rendered as binaural audio, so headphones are strongly recommended.
+          This APK is built from vanilla FNF v-slice (no 8D audio processing).
+          Embedded CPython scripting is present in the builder source, but disabled in the
+          Android APK with \`-DNO_PYTHON_SCRIPTING\` until a cross-compiled Android libpython
+          is wired into the build; see the repository README.
 
           Install on Android 9+ (allow installation from unknown sources if prompted).
           The package name is different from the official game, so it installs alongside it.
-          If you already have an older 8D build, uninstall it first: each build is signed with a fresh key.
+          If you already have an older build of this APK, uninstall it first: each build is
+          signed with a fresh key.
           EOF
           )"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -606,7 +563,7 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: fnf/.haxelib
-          key: fnf8d-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Install Haxe dependencies
         run: |
@@ -630,7 +587,7 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: fnf/.haxelib
-          key: fnf8d-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Restore Lime host NDLL cache
         id: cache-lime-host
@@ -638,7 +595,7 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Linux64
-          key: fnf8d-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
 
       - name: Rebuild Lime host NDLL
         if: steps.cache-lime-host.outputs.cache-hit != 'true'
@@ -654,12 +611,11 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: fnf/.haxelib/lime/git/ndll/Linux64
-          key: fnf8d-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
+          key: fnf-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
 
-      - name: Apply 8D engine and embedded Python patches
+      - name: Apply embedded Python scripting patch
         run: |
           set -euo pipefail
-          python3 scripts/apply_8d_engine.py fnf 0.0833 true true
           python3 scripts/apply_python_scripting.py fnf
 
       - name: Build Linux host with embedded CPython
