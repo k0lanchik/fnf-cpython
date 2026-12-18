@@ -512,8 +512,8 @@ jobs:
           path: ${{ runner.temp }}/hxcpp_cache
           key: fnf-hxcpp-${{ runner.os }}-${{ env.LIME_ARCH }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
 
-      - name: Collect and verify APK
-        id: apk
+      - name: Collect, zipalign and sign APK
+        id: sign
         run: |
           set -euo pipefail
           APK="$(find fnf/export/release/android -type f -name '*.apk' -print -quit)"
@@ -528,10 +528,67 @@ jobs:
           SAFE_REF="$(printf '%s' "$FNF_REF" | tr '/ ' '__')"
           OUT="dist/FNF-${SAFE_REF}-${ARCH}.apk"
           mkdir -p dist
-          cp "$APK" "$OUT"
+          rm -f "$OUT"
 
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --print-certs "$OUT" | tee /tmp/apksigner.txt
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          test -x "$ZIPALIGN"
+          test -x "$APKSIGNER"
+
+          set -a
+          # shellcheck disable=SC1091
+          source fnf/.env
+          set +a
+          test -n "${KEYSTORE_PATH:-}"
+          test -f "$KEYSTORE_PATH"
+          test -n "${KEYSTORE_ALIAS:-}"
+          test -n "${KEYSTORE_PASSWORD:-}"
+
+          ALIGNED_APK="$RUNNER_TEMP/fnf-aligned.apk"
+          rm -f "$ALIGNED_APK"
+
+          # zipalign MUST run strictly before apksigner. -P 16 page-aligns uncompressed
+          # .so files to 16 KiB; -P cannot be combined with -p in build-tools.
+          "$ZIPALIGN" -P 16 -f 4 "$APK" "$ALIGNED_APK"
+
+          # apksigner is the last tool allowed to write the APK. The file must not be
+          # modified in any way after this step completes.
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$KEYSTORE_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEYSTORE_PASSWORD \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --v4-signing-enabled false \
+            --out "$OUT" \
+            "$ALIGNED_APK"
+          rm -f "$ALIGNED_APK"
+
+          echo "apk_path=$OUT" >> "$GITHUB_OUTPUT"
+          echo "Aligned and signed APK: $OUT"
+
+      - name: Verify APK
+        id: apk
+        run: |
+          set -euo pipefail
+          OUT="${{ steps.sign.outputs.apk_path }}"
+          test -f "$OUT"
+
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          test -x "$ZIPALIGN"
+          test -x "$APKSIGNER"
+
+          # Read-only checks only: nothing here may modify the signed APK.
+          "$ZIPALIGN" -c -P 16 4 "$OUT"
+          "$APKSIGNER" verify --verbose --print-certs "$OUT" | tee /tmp/apksigner.txt
+          grep -q '^Verified using v1 scheme (JAR signing): true' /tmp/apksigner.txt
+          grep -q '^Verified using v2 scheme (APK Signature Scheme v2): true' /tmp/apksigner.txt
+          grep -q '^Verified using v3 scheme (APK Signature Scheme v3): true' /tmp/apksigner.txt
           grep -q "FNF CPython Build" /tmp/apksigner.txt
 
           unzip -l "$OUT" > /tmp/apk-contents.txt
