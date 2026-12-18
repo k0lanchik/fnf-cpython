@@ -5,3 +5,6 @@ fnf/
 
 __pycache__/
 *.pyc
+
+smoke-logs/
+smoke-*.log

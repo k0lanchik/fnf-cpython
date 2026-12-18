@@ -1,0 +1,12 @@
+{
+  "title": "Python Smoke Test",
+  "description": "Exercises the embedded CPython mod scripting bridge (CPython C API + fnf module).",
+  "contributors": [
+    {
+      "name": "FNF 8D"
+    }
+  ],
+  "api_version": "0.8.0",
+  "mod_version": "1.0.0",
+  "license": "Apache-2.0"
+}

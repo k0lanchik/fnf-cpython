@@ -28,6 +28,7 @@ on:
     paths:
       - ".github/workflows/build-fnf-8d.yml"
       - "scripts/**"
+      - "example_mods/**"
       - "README.md"
 
 permissions:
@@ -291,7 +292,8 @@ jobs:
             libwayland-dev libwayland-bin wayland-protocols \
             libxkbcommon-dev libdecor-0-dev libdrm-dev \
             libibus-1.0-dev \
-            libvlc-dev libvlccore-dev
+            libvlc-dev libvlccore-dev \
+            python3 python3-dev
 
       - name: Restore Lime host NDLL cache
         id: cache-lime-host
@@ -355,6 +357,11 @@ jobs:
           set -euo pipefail
           python3 scripts/apply_8d_engine.py fnf "$ROTATION_HZ" "$REVERB" "$HRTF"
 
+      - name: Apply embedded Python scripting patch
+        run: |
+          set -euo pipefail
+          python3 scripts/apply_python_scripting.py fnf
+
       - name: Save Lime Android NDLL cache
         if: steps.cache-lime.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -389,7 +396,9 @@ jobs:
           if [[ "$INCLUDE_ARMV7" != "true" ]]; then
             EXTRA_FLAGS="-arm64 -DEXCLUDE_ARMV7"
           fi
-          DEFINES="-DNO_FEATURE_MOBILE_ADVERTISEMENTS -DNO_FEATURE_MOBILE_IAP -DNO_FEATURE_MOBILE_IAR -DNO_FEATURE_MOBILE_AGESIGNALS -DNO_FEATURE_NEWGROUNDS"
+          # Android has no cross-compiled CPython headers/libpython in this workflow yet,
+          # so build with embedded Python scripting disabled (vanilla behavior preserved).
+          DEFINES="-DNO_FEATURE_MOBILE_ADVERTISEMENTS -DNO_FEATURE_MOBILE_IAP -DNO_FEATURE_MOBILE_IAR -DNO_FEATURE_MOBILE_AGESIGNALS -DNO_FEATURE_NEWGROUNDS -DNO_PYTHON_SCRIPTING"
           if [[ "$REVERB" == "true" ]]; then
             DEFINES="$DEFINES -DFNF8D_ECHO"
           fi
@@ -493,3 +502,205 @@ jobs:
           echo "- release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
           echo "- file: \`${{ steps.apk.outputs.apk_path }}\` (${{ steps.apk.outputs.apk_size }})" >> "$GITHUB_STEP_SUMMARY"
           echo "- sha256: \`${{ steps.apk.outputs.apk_sha256 }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  linux-python-smoke:
+    name: Linux host build + CPython smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v7.0.1
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v2.0.0
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          preinstalled-runtimes: false
+          swap-storage: false
+
+      - name: Setup Haxe 4.3.7
+        uses: krdlab/setup-haxe@v2.1.1
+        with:
+          haxe-version: 4.3.7
+
+      - name: Install Linux host build and smoke-test dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            g++ \
+            libx11-dev libxi-dev libxext-dev libxinerama-dev libxrandr-dev \
+            libxcursor-dev libxfixes-dev libxss-dev libxxf86vm-dev \
+            libgl-dev libgl1-mesa-dev libegl-dev libgles-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libdbus-1-dev libudev-dev \
+            libwayland-dev libwayland-bin wayland-protocols \
+            libxkbcommon-dev libdecor-0-dev libdrm-dev \
+            libibus-1.0-dev \
+            libvlc-dev libvlccore-dev vlc-plugin-base \
+            python3 python3-dev xvfb xdotool
+          haxe -version
+          for cfg in /usr/bin/python3-config /usr/bin/python3.*-config python3-config; do
+            if command -v "$cfg" >/dev/null 2>&1; then
+              "$cfg" --includes
+              "$cfg" --ldflags --embed || "$cfg" --ldflags
+              break
+            fi
+          done
+
+      - name: Clone FNF v-slice and assets
+        run: |
+          set -euo pipefail
+          git config --global advice.detachedHead false
+          git clone --depth 1 --branch "$FNF_REF" --no-recurse-submodules \
+            https://github.com/FunkinCrew/Funkin.git fnf
+          echo "FNF commit: $(git -C fnf rev-parse --short HEAD)"
+
+          git -C fnf submodule update --init --depth 1 assets
+
+          ART_SHA="$(git -C fnf ls-tree HEAD art | awk '{print $3}')"
+          if [[ -n "$ART_SHA" ]]; then
+            git clone --filter=blob:none --no-checkout --depth 1 \
+              https://github.com/FunkinCrew/Funkin.art.git fnf/art
+            git -C fnf/art fetch --depth 1 --filter=blob:none origin "$ART_SHA"
+            git -C fnf/art config core.sparseCheckout true
+            printf '%s\n' '/icons/' '/readme.txt' '/touchHereToPlay.png' \
+              > fnf/art/.git/info/sparse-checkout
+            git -C fnf/art checkout -q FETCH_HEAD
+            echo "Art commit: $ART_SHA"
+          else
+            git -C fnf submodule update --init --depth 1 art
+          fi
+
+          test -f fnf/assets/songs/bopeebo/Inst.ogg
+          test -f fnf/art/touchHereToPlay.png
+          test -d fnf/art/icons/android
+
+      - name: Configure Haxe / haxelib / hmm
+        run: |
+          set -euo pipefail
+          haxelib fixrepo --global || true
+          haxelib --debug --never --global install haxelib 4.1.0
+          haxelib --debug --global set haxelib 4.1.0
+          haxelib --global remove haxelib git || true
+          haxelib --global remove hmm || true
+          haxelib --debug --never --global git haxelib \
+            https://github.com/FunkinCrew/haxelib.git funkin-patches --skip-dependencies
+          haxelib --debug --never --global git hmm \
+            https://github.com/FunkinCrew/hmm funkin-patches
+          haxelib version
+
+          haxelib --global fixrepo
+          rm -rf fnf/.haxelib
+          (cd fnf && haxelib --never newrepo)
+          echo "Local haxelib repo: $(cd fnf && haxelib config)"
+
+      - name: Restore haxelib cache
+        id: cache-libs
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: fnf/.haxelib
+          key: fnf8d-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Install Haxe dependencies
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.cache-libs.outputs.cache-hit }}" != "true" ]]; then
+            (cd fnf && haxelib --global run hmm install -q)
+          else
+            echo "Using cached .haxelib."
+          fi
+          (cd fnf && haxelib fixrepo)
+          haxelib --global fixrepo
+          (cd fnf && haxelib list)
+
+          if [[ ! -f fnf/.haxelib/hxcpp/git/hxcpp.n ]]; then
+            (cd fnf/.haxelib/hxcpp/git/tools/hxcpp && haxe compile.hxml)
+          fi
+
+      - name: Save haxelib cache
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: fnf/.haxelib
+          key: fnf8d-haxelib-${{ runner.os }}-${{ env.FNF_REF }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Restore Lime host NDLL cache
+        id: cache-lime-host
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: fnf/.haxelib/lime/git/ndll/Linux64
+          key: fnf8d-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Rebuild Lime host NDLL
+        if: steps.cache-lime-host.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          cd fnf
+          haxelib run lime rebuild cpp -64
+
+      - name: Save Lime host NDLL cache
+        if: steps.cache-lime-host.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: fnf/.haxelib/lime/git/ndll/Linux64
+          key: fnf8d-lime-host-v2-${{ runner.os }}-${{ hashFiles('fnf/hmm.json') }}
+
+      - name: Apply 8D engine and embedded Python patches
+        run: |
+          set -euo pipefail
+          python3 scripts/apply_8d_engine.py fnf 0.0833 true true
+          python3 scripts/apply_python_scripting.py fnf
+
+      - name: Build Linux host with embedded CPython
+        timeout-minutes: 150
+        run: |
+          set -euo pipefail
+          cd fnf
+          export HXCPP_COMPILE_THREADS=2
+          haxelib run lime build linux -debug -DSONG=bopeebo
+          test -x export/debug/linux/bin/Funkin
+          mkdir -p ../smoke-logs
+          ldd export/debug/linux/bin/Funkin | tee ../smoke-logs/ldd.txt
+          grep -q 'libpython' ../smoke-logs/ldd.txt
+          readelf -d export/debug/linux/bin/Funkin | tee ../smoke-logs/readelf-dynamic.txt
+          grep -q 'libpython' ../smoke-logs/readelf-dynamic.txt
+
+      - name: Run headless CPython smoke test (song end and cleanup)
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          mkdir -p smoke-logs
+          xvfb-run -a -s "-screen 0 1280x720x24" \
+            python3 scripts/run_python_smoke.py --mode end \
+              --bin-dir fnf/export/debug/linux/bin \
+              --log smoke-logs/smoke-end.log
+
+      - name: Run headless CPython smoke test (hot reload)
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          mkdir -p smoke-logs
+          xvfb-run -a -s "-screen 0 1280x720x24" \
+            python3 scripts/run_python_smoke.py --mode reset \
+              --bin-dir fnf/export/debug/linux/bin \
+              --log smoke-logs/smoke-reset.log
+
+      - name: Upload smoke test logs
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-python-smoke-logs
+          path: smoke-logs/
+          retention-days: 7

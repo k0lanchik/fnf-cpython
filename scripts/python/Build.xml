@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xml>
+  <pragma once="true" />
+
+  <files id="haxe">
+    <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR}" />
+    <compilerflag value="-I${FNF_PYTHON_SHIM_DIR}" />
+  </files>
+
+  <files id="__main__">
+    <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR}" />
+    <compilerflag value="-I${FNF_PYTHON_SHIM_DIR}" />
+  </files>
+
+  <files id="fnf_python_bridge">
+    <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR}" />
+    <compilerflag value="-I${FNF_PYTHON_SHIM_DIR}" />
+    <file name="${FNF_PYTHON_SHIM_DIR}/fnf_python_bridge.cpp" />
+  </files>
+
+  <target id="haxe">
+    <files id="fnf_python_bridge" />
+
+    <section if="linux">
+      <lib name="-L${FNF_PYTHON_LIB_DIR}" />
+      <lib name="-l${FNF_PYTHON_LIB_NAME}" />
+      <flag value="-Wl,-rpath,${FNF_PYTHON_LIB_DIR}" />
+      <lib name="-lm" />
+      <lib name="-ldl" />
+    </section>
+
+    <section if="macos">
+      <lib name="-L${FNF_PYTHON_LIB_DIR}" />
+      <lib name="-l${FNF_PYTHON_LIB_NAME}" />
+      <flag value="-Wl,-rpath,${FNF_PYTHON_LIB_DIR}" />
+      <lib name="-lm" />
+    </section>
+
+    <section if="windows">
+      <lib name="-L${FNF_PYTHON_LIB_DIR}" />
+      <lib name="-l${FNF_PYTHON_LIB_NAME}" />
+    </section>
+  </target>
+</xml>
