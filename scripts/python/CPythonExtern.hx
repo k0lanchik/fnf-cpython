@@ -76,6 +76,9 @@ extern class CPythonExtern
     get_property_cb:cpp.Callable<(path:cpp.ConstCharStar)->cpp.RawPointer<cpp.Void>>,
     set_property_cb:cpp.Callable<(path:cpp.ConstCharStar, value:cpp.RawPointer<cpp.Void>)->Int>):Void;
 
+  @:native("fnfpy_set_home")
+  public static function fnfpy_set_home(home:cpp.ConstCharStar):Void;
+
   @:native("fnfpy_init")
   public static function fnfpy_init():Int;
 

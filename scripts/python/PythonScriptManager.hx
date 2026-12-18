@@ -1,5 +1,8 @@
 package funkin.modding.python;
 
+#if android
+import funkin.external.android.JNIUtil;
+#end
 import flixel.FlxG;
 import funkin.Conductor;
 import funkin.data.song.SongData.SongEventData;
@@ -30,10 +33,11 @@ private typedef ResolvedProperty =
 /**
  * Owns the embedded CPython runtime and the lifecycle of Python mod scripts.
  *
- * The CPython runtime is initialized exactly once (`fnfpy_init` calls
- * `Py_InitializeEx(0)` and then releases the GIL), and every Haxe -> Python
- * entry point reacquires the GIL through `withGIL`. Callbacks invoked from
- * Python already hold the GIL.
+ * The CPython runtime is initialized exactly once (`fnfpy_init` uses
+ * `Py_InitializeEx(0)` on desktop and `PyConfig`/`Py_InitializeFromConfig`
+ * on Android, then releases the GIL), and every Haxe -> Python entry point
+ * reacquires the GIL through `withGIL`. Callbacks invoked from Python
+ * already hold the GIL.
  */
 class PythonScriptManager
 {
@@ -97,6 +101,16 @@ class PythonScriptManager
         cpp.Callable.fromStaticFunction(onSetProperty)
       );
 
+      #if android
+      var pythonHome:String = prepareAndroidPythonHome();
+      if (pythonHome == "")
+      {
+        trace('[python] Failed to prepare Android Python home directory.');
+        return;
+      }
+      CPythonExtern.fnfpy_set_home(cpp.ConstCharStar.fromString(pythonHome));
+      #end
+
       var result = CPythonExtern.fnfpy_init();
       if (result != 0)
       {
@@ -111,6 +125,27 @@ class PythonScriptManager
       trace('[python] Failed to initialize CPython runtime: ' + Std.string(e));
     }
   }
+
+  #if android
+  static function prepareAndroidPythonHome():String
+  {
+    try
+    {
+      var prepareHome:Null<Dynamic> = JNIUtil.createStaticMethod('funkin/util/PythonAssetUtil', 'preparePythonHome', '()Ljava/lang/String;');
+      if (prepareHome == null) return '';
+
+      var home:Dynamic = prepareHome();
+      if (home == null) return '';
+
+      return Std.string(home);
+    }
+    catch (e:Dynamic)
+    {
+      trace('[python] Android Python home preparation failed: ' + Std.string(e));
+      return '';
+    }
+  }
+  #end
 
   /**
    * Unload all scripts and finalize the CPython runtime.

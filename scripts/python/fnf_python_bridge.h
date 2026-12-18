@@ -27,7 +27,9 @@ void fnfpy_install_callbacks(fnfpy_log_cb log_cb, fnfpy_get_double_cb get_double
                              fnfpy_set_double_cb set_double_cb, fnfpy_event_cb event_cb, fnfpy_get_property_cb get_property_cb,
                              fnfpy_set_property_cb set_property_cb);
 
-/* Runtime lifecycle. fnfpy_init registers the built-in "fnf" module and releases the GIL. */
+/* Runtime lifecycle. fnfpy_set_home configures the Python home on Android before init;
+ * fnfpy_init registers the built-in "fnf" module and releases the GIL. */
+void fnfpy_set_home(const char* home);
 int fnfpy_init(void);
 int fnfpy_is_initialized(void);
 int fnfpy_finalize(void);

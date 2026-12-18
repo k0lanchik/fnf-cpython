@@ -1,5 +1,6 @@
 #include <Python.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,6 +17,54 @@ fnfpy_get_property_cb g_get_property_cb = nullptr;
 fnfpy_set_property_cb g_set_property_cb = nullptr;
 
 bool g_initialized = false;
+char* g_python_home = nullptr;
+
+void log_init_error(const char* step, const char* detail)
+{
+  char buffer[1024];
+  if (detail && detail[0] != '\0')
+  {
+    snprintf(buffer, sizeof(buffer), "CPython initialization failed during %s: %s", step, detail);
+  }
+  else
+  {
+    snprintf(buffer, sizeof(buffer), "CPython initialization failed during %s.", step);
+  }
+  if (g_log_cb)
+  {
+    g_log_cb(2, buffer);
+  }
+  else
+  {
+    fputs(buffer, stderr);
+    fputc('\n', stderr);
+  }
+}
+
+#if defined(__ANDROID__)
+void log_init_status(const char* step, PyStatus status)
+{
+  char buffer[1024];
+  const char* detail = status.err_msg ? status.err_msg : "unknown error";
+  if (status.func && status.func[0] != '\0')
+  {
+    snprintf(buffer, sizeof(buffer), "CPython initialization failed during %s (%s): %s", step, status.func, detail);
+  }
+  else
+  {
+    snprintf(buffer, sizeof(buffer), "CPython initialization failed during %s: %s", step, detail);
+  }
+  if (g_log_cb)
+  {
+    g_log_cb(2, buffer);
+  }
+  else
+  {
+    fputs(buffer, stderr);
+    fputc('\n', stderr);
+  }
+}
+#endif
 
 char* copy_utf8(PyObject* unicode)
 {
@@ -226,6 +275,16 @@ void fnfpy_install_callbacks(fnfpy_log_cb log_cb, fnfpy_get_double_cb get_double
   g_set_property_cb = set_property_cb;
 }
 
+void fnfpy_set_home(const char* home)
+{
+  free(g_python_home);
+  g_python_home = nullptr;
+  if (home && home[0] != '\0')
+  {
+    g_python_home = strdup(home);
+  }
+}
+
 int fnfpy_init(void)
 {
   if (g_initialized && Py_IsInitialized()) return 0;
@@ -237,8 +296,52 @@ int fnfpy_init(void)
 
   if (PyImport_AppendInittab("fnf", &PyInit_fnf) == -1) return -1;
 
+#if defined(__ANDROID__)
+  if (!g_python_home || g_python_home[0] == '\0')
+  {
+    log_init_error("configuration", "Android Python home directory is not set.");
+    return -3;
+  }
+
+  PyConfig config;
+  PyConfig_InitPythonConfig(&config);
+  config.write_bytecode = 0;
+
+  char* argv[] = {const_cast<char*>(""), nullptr};
+  PyStatus status = PyConfig_SetBytesArgv(&config, 1, argv);
+  if (PyStatus_Exception(status))
+  {
+    log_init_status("PyConfig_SetBytesArgv", status);
+    PyConfig_Clear(&config);
+    return -4;
+  }
+
+  status = PyConfig_SetBytesString(&config, &config.home, g_python_home);
+  if (PyStatus_Exception(status))
+  {
+    log_init_status("PyConfig_SetBytesString(home)", status);
+    PyConfig_Clear(&config);
+    return -5;
+  }
+
+  status = Py_InitializeFromConfig(&config);
+  if (PyStatus_Exception(status))
+  {
+    log_init_status("Py_InitializeFromConfig", status);
+    PyConfig_Clear(&config);
+    return -6;
+  }
+  PyConfig_Clear(&config);
+
+  if (!Py_IsInitialized())
+  {
+    log_init_error("Py_InitializeFromConfig", "interpreter is not initialized after configuration.");
+    return -2;
+  }
+#else
   Py_InitializeEx(0);
   if (!Py_IsInitialized()) return -2;
+#endif
 
   /* Keep mod folders clean and avoid write failures on read-only installs. */
   PyObject* sys_module = PyImport_ImportModule("sys");

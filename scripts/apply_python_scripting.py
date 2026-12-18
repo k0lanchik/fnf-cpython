@@ -59,6 +59,23 @@ def copy_python_templates(fnf: pathlib.Path) -> None:
         print(f"Python bridge templates are up to date in {target.relative_to(fnf)}")
 
 
+def copy_android_java(fnf: pathlib.Path) -> None:
+    source = PYTHON_TEMPLATES / "PythonAssetUtil.java"
+    if not source.is_file():
+        fail(f"Android Python helper not found: {source}")
+
+    destination = fnf / "source/funkin/external/android/java/funkin/util/PythonAssetUtil.java"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    data = source.read_bytes()
+    if destination.is_file() and destination.read_bytes() == data:
+        print(f"{destination.relative_to(fnf)} is up to date")
+        return
+
+    shutil.copy2(source, destination)
+    print(f"Copied {source.name} -> {destination.relative_to(fnf)}")
+
+
 def copy_example_mod(fnf: pathlib.Path) -> None:
     if not EXAMPLE_MOD_SOURCE.is_dir():
         fail(f"Example mod template not found: {EXAMPLE_MOD_SOURCE}")
@@ -110,6 +127,13 @@ def patch_project_hxp(fnf: pathlib.Path) -> None:
         "project.hxp configure call",
     )
 
+    text = replace_once(
+        text,
+        "    configureASTCTextures();\n    configureAssets();\n",
+        "    configureASTCTextures();\n    configureAssets();\n    configurePythonAndroidAssets();\n",
+        "project.hxp asset configure call",
+    )
+
     include_anchor = (
         "  /**\n"
         "   * Set compilation flags which manage dead code elimination.\n"
@@ -133,6 +157,12 @@ def patch_project_hxp(fnf: pathlib.Path) -> None:
     if (!isCPP())
     {
       info("Python scripting is only available on the C++ target; skipping.");
+      return;
+    }
+
+    if (isAndroid())
+    {
+      configurePythonScriptingAndroid();
       return;
     }
 
@@ -177,6 +207,148 @@ def patch_project_hxp(fnf: pathlib.Path) -> None:
     setenv("FNF_PYTHON_SHIM_DIR", shimDir);
 
     info('Python scripting enabled (CPython headers: ${includeDir}, linker: -L${libDir} -l${libName}).');
+  }
+
+  /**
+   * Configure the embedded CPython runtime for an Android cross build.
+   * Expects the CPython libraries and headers to be staged by the workflow.
+   */
+  function configurePythonScriptingAndroid():Void
+  {
+    var libNameValue:Null<String> = readPythonEnv(["FNF_PYTHON_LIB_NAME"]);
+    var stdlibZipValue:Null<String> = readPythonEnv(["FNF_PYTHON_STDLIB_ZIP"]);
+    var ndllDirValue:Null<String> = readPythonEnv(["FNF_PYTHON_ANDROID_NDLL_DIR"]);
+    var includeDirArm64Value:Null<String> = readPythonEnv(["FNF_PYTHON_INCLUDE_DIR_ARM64"]);
+    var libDirArm64Value:Null<String> = readPythonEnv(["FNF_PYTHON_LIB_DIR_ARM64"]);
+    var includeArmv7:Bool = !EXCLUDE_ARMV7.isEnabled(this);
+    var includeDirArmv7:String = "";
+    var libDirArmv7:String = "";
+
+    if (libNameValue == null || libNameValue == "" || stdlibZipValue == null || stdlibZipValue == "" || ndllDirValue == null || ndllDirValue == "")
+    {
+      error("Android Python scripting requires FNF_PYTHON_LIB_NAME, FNF_PYTHON_STDLIB_ZIP and FNF_PYTHON_ANDROID_NDLL_DIR, or build with -DNO_PYTHON_SCRIPTING.");
+      return;
+    }
+    var libName:String = libNameValue;
+    var stdlibZip:String = stdlibZipValue;
+    var ndllDir:String = ndllDirValue;
+
+    var shimDir:String = FileSystem.fullPath("source/funkin/modding/python");
+    if (!FileSystem.exists(shimDir + "/Build.xml") || !FileSystem.exists(shimDir + "/fnf_python_bridge.cpp"))
+    {
+      error('Python bridge files were not found in "${shimDir}". Run scripts/apply_python_scripting.py before building or build with -DNO_PYTHON_SCRIPTING.');
+      return;
+    }
+
+    if (!FileSystem.exists(stdlibZip))
+    {
+      error('Android Python stdlib archive was not found at "${stdlibZip}". Set FNF_PYTHON_STDLIB_ZIP.');
+      return;
+    }
+
+    if (includeDirArm64Value == null || includeDirArm64Value == "" || libDirArm64Value == null || libDirArm64Value == "")
+    {
+      error("Android Python scripting requires FNF_PYTHON_INCLUDE_DIR_ARM64 and FNF_PYTHON_LIB_DIR_ARM64.");
+      return;
+    }
+    var includeDirArm64:String = includeDirArm64Value;
+    var libDirArm64:String = libDirArm64Value;
+    if (!validatePythonAndroidAbi("ARM64", includeDirArm64, libDirArm64, libName, ndllDir, "-64.so"))
+    {
+      return;
+    }
+
+    if (includeArmv7)
+    {
+      var includeDirArmv7Value:Null<String> = readPythonEnv(["FNF_PYTHON_INCLUDE_DIR_ARMV7"]);
+      var libDirArmv7Value:Null<String> = readPythonEnv(["FNF_PYTHON_LIB_DIR_ARMV7"]);
+      if (includeDirArmv7Value == null || includeDirArmv7Value == "" || libDirArmv7Value == null || libDirArmv7Value == "")
+      {
+        error("Android Python scripting requires FNF_PYTHON_INCLUDE_DIR_ARMV7 and FNF_PYTHON_LIB_DIR_ARMV7 when building armeabi-v7a (or pass -DEXCLUDE_ARMV7).");
+        return;
+      }
+      includeDirArmv7 = includeDirArmv7Value;
+      libDirArmv7 = libDirArmv7Value;
+      if (!validatePythonAndroidAbi("ARMV7", includeDirArmv7, libDirArmv7, libName, ndllDir, "-v7.so"))
+      {
+        return;
+      }
+    }
+
+    setHaxedef("python_scripting");
+    setenv("FNF_PYTHON_LIB_NAME", libName);
+    setenv("FNF_PYTHON_STDLIB_ZIP", stdlibZip);
+    setenv("FNF_PYTHON_ANDROID_NDLL_DIR", ndllDir);
+    setenv("FNF_PYTHON_SHIM_DIR", shimDir);
+    setenv("FNF_PYTHON_INCLUDE_DIR_ARM64", includeDirArm64);
+    setenv("FNF_PYTHON_LIB_DIR_ARM64", libDirArm64);
+    if (includeArmv7)
+    {
+      setenv("FNF_PYTHON_INCLUDE_DIR_ARMV7", includeDirArmv7);
+      setenv("FNF_PYTHON_LIB_DIR_ARMV7", libDirArmv7);
+    }
+
+    @:nullSafety(Off)
+    {
+      var ndllNames:Array<String> = [libName, "crypto_python", "ssl_python", "sqlite3_python"];
+      for (ndllName in ndllNames)
+      {
+        var ndll = new NDLL(ndllName, null, null, false);
+        ndll.extensionPath = ndllDir;
+        ndlls.push(ndll);
+      }
+    }
+
+    info('Python scripting enabled for Android (ABIs: ${includeArmv7 ? "arm64-v8a + armeabi-v7a" : "arm64-v8a"}, stdlib: ${stdlibZip}).');
+  }
+
+  function validatePythonAndroidAbi(abiLabel:String, includeDir:String, libDir:String, libName:String, ndllDir:String, suffix:String):Bool
+  {
+    if (!FileSystem.exists(includeDir + "/Python.h"))
+    {
+      error('Python.h was not found in "${includeDir}" for ${abiLabel}.');
+      return false;
+    }
+    if (!FileSystem.exists(libDir + "/lib" + libName + ".so"))
+    {
+      error('lib${libName}.so was not found in "${libDir}" for ${abiLabel}.');
+      return false;
+    }
+    var requiredNdlls:Array<String> = [libName, "crypto_python", "ssl_python", "sqlite3_python"];
+    for (ndllName in requiredNdlls)
+    {
+      var ndllPath = ndllDir + "/lib/Android/lib" + ndllName + suffix;
+      if (!FileSystem.exists(ndllPath))
+      {
+        error('Android Python runtime library was not found at "${ndllPath}".');
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Add the CPython stdlib archive as an Android APK asset.
+   * Called after configureAssets() so the asset is not overwritten by clearAssets().
+   */
+  function configurePythonAndroidAssets():Void
+  {
+    if (!isAndroid() || !isPythonScriptingEnabled()) return;
+
+    var stdlibZip:Null<String> = readPythonEnv(["FNF_PYTHON_STDLIB_ZIP"]);
+    if (stdlibZip == null || stdlibZip == "")
+    {
+      error("Android Python scripting requires FNF_PYTHON_STDLIB_ZIP.");
+      return;
+    }
+    if (!FileSystem.exists(stdlibZip))
+    {
+      error('Android Python stdlib archive was not found at "${stdlibZip}".');
+      return;
+    }
+
+    addAsset(stdlibZip, "python3.13.zip", "default", false);
+    info('Bundled CPython stdlib asset: ${stdlibZip}');
   }
 
   /**
@@ -436,6 +608,16 @@ def patch_main(fnf: pathlib.Path) -> None:
         "    // Force-kill the game to prevent background processing.\n"
     )
     new = (
+        "    // FNF8D_PYTHON_SCRIPTING_BEGIN\n"
+        "    #if android\n"
+        "    #if python_scripting\n"
+        "    openfl.Lib.application.onExit.add((_) ->\n"
+        "    {\n"
+        "      funkin.modding.python.PythonScriptManager.shutdown();\n"
+        "    }, 100);\n"
+        "    #end\n"
+        "    #end\n"
+        "\n"
         "    #if (!html5 && !mobile)\n"
         "    // FNF8D_PYTHON_SCRIPTING\n"
         "    #if python_scripting\n"
@@ -444,6 +626,7 @@ def patch_main(fnf: pathlib.Path) -> None:
         "      funkin.modding.python.PythonScriptManager.shutdown();\n"
         "    }, 100);\n"
         "    #end\n"
+        "    // FNF8D_PYTHON_SCRIPTING_END\n"
         "\n"
         "    // Force-kill the game to prevent background processing.\n"
     )
@@ -658,6 +841,7 @@ def main(argv: list[str]) -> int:
         fail(f"FNF directory not found: {fnf}")
 
     copy_python_templates(fnf)
+    copy_android_java(fnf)
     copy_example_mod(fnf)
     patch_project_hxp(fnf)
     patch_init_state(fnf)

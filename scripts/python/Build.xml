@@ -3,42 +3,86 @@
   <pragma once="true" />
 
   <files id="haxe">
-    <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR}" />
     <compilerflag value="-I${FNF_PYTHON_SHIM_DIR}" />
+    <section if="android">
+      <section if="HXCPP_ARM64">
+        <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR_ARM64}" />
+      </section>
+      <section if="HXCPP_ARMV7">
+        <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR_ARMV7}" />
+      </section>
+    </section>
+    <section unless="android">
+      <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR}" />
+    </section>
   </files>
 
   <files id="__main__">
-    <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR}" />
     <compilerflag value="-I${FNF_PYTHON_SHIM_DIR}" />
+    <section if="android">
+      <section if="HXCPP_ARM64">
+        <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR_ARM64}" />
+      </section>
+      <section if="HXCPP_ARMV7">
+        <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR_ARMV7}" />
+      </section>
+    </section>
+    <section unless="android">
+      <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR}" />
+    </section>
   </files>
 
   <files id="fnf_python_bridge">
-    <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR}" />
     <compilerflag value="-I${FNF_PYTHON_SHIM_DIR}" />
+    <section if="android">
+      <section if="HXCPP_ARM64">
+        <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR_ARM64}" />
+      </section>
+      <section if="HXCPP_ARMV7">
+        <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR_ARMV7}" />
+      </section>
+    </section>
+    <section unless="android">
+      <compilerflag value="-I${FNF_PYTHON_INCLUDE_DIR}" />
+    </section>
     <file name="${FNF_PYTHON_SHIM_DIR}/fnf_python_bridge.cpp" />
   </files>
 
   <target id="haxe">
     <files id="fnf_python_bridge" />
 
-    <section if="linux">
-      <lib name="-L${FNF_PYTHON_LIB_DIR}" />
+    <section if="android">
+      <section if="HXCPP_ARM64">
+        <lib name="-L${FNF_PYTHON_LIB_DIR_ARM64}" />
+      </section>
+      <section if="HXCPP_ARMV7">
+        <lib name="-L${FNF_PYTHON_LIB_DIR_ARMV7}" />
+      </section>
       <lib name="-l${FNF_PYTHON_LIB_NAME}" />
-      <flag value="-Wl,-rpath,${FNF_PYTHON_LIB_DIR}" />
       <lib name="-lm" />
       <lib name="-ldl" />
     </section>
 
-    <section if="macos">
-      <lib name="-L${FNF_PYTHON_LIB_DIR}" />
-      <lib name="-l${FNF_PYTHON_LIB_NAME}" />
-      <flag value="-Wl,-rpath,${FNF_PYTHON_LIB_DIR}" />
-      <lib name="-lm" />
-    </section>
+    <section unless="android">
+      <section if="linux">
+        <lib name="-L${FNF_PYTHON_LIB_DIR}" />
+        <lib name="-l${FNF_PYTHON_LIB_NAME}" />
+        <flag value="-Wl,-rpath,${FNF_PYTHON_LIB_DIR}" />
+        <lib name="-lm" />
+        <lib name="-ldl" />
+      </section>
 
-    <section if="windows">
-      <lib name="-L${FNF_PYTHON_LIB_DIR}" />
-      <lib name="-l${FNF_PYTHON_LIB_NAME}" />
+      <section if="macos">
+        <lib name="-L${FNF_PYTHON_LIB_DIR}" />
+        <lib name="-l${FNF_PYTHON_LIB_NAME}" />
+        <flag value="-Wl,-rpath,${FNF_PYTHON_LIB_DIR}" />
+        <lib name="-lm" />
+      </section>
+
+      <section if="windows">
+        <lib name="-L${FNF_PYTHON_LIB_DIR}" />
+        <lib name="-l${FNF_PYTHON_LIB_NAME}" />
+      </section>
     </section>
   </target>
 </xml>

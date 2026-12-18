@@ -1,4 +1,4 @@
-name: Build FNF APK
+name: Build FNF CPython APK
 
 on:
   workflow_dispatch:
@@ -29,10 +29,12 @@ concurrency:
 env:
   FNF_REF: ${{ github.event.inputs.fnf_ref || 'v0.8.7' }}
   INCLUDE_ARMV7: ${{ github.event.inputs.include_armv7 || 'false' }}
+  CPYTHON_VERSION: "3.13.18"
+  ANDROID_API_LEVEL: "28"
 
 jobs:
   build:
-    name: Build FNF APK
+    name: Build FNF CPython APK
     runs-on: ubuntu-latest
     timeout-minutes: 360
 
@@ -97,6 +99,30 @@ jobs:
           test -d "$SDK_ROOT"
           test -d "$NDK_ROOT"
 
+          # CPython's Android/android-env.sh expects NDK 27.3.13750724 under
+          # $ANDROID_HOME/ndk and checks for a package.xml marker. Expose the
+          # installed NDK r29 at that path so android-env.sh does not download
+          # another NDK via sdkmanager.
+          NDK_LINK="$SDK_ROOT/ndk/27.3.13750724"
+          if [[ "$(realpath -m "$NDK_ROOT")" != "$(realpath -m "$NDK_LINK")" ]]; then
+            sudo mkdir -p "$SDK_ROOT/ndk"
+            sudo rm -rf "$NDK_LINK"
+            sudo ln -s "$NDK_ROOT" "$NDK_LINK"
+          fi
+          if [[ ! -e "$NDK_LINK/package.xml" ]]; then
+            sudo tee "$NDK_LINK/package.xml" > /dev/null <<'XML'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <ns2:repository xmlns:ns2="http://schemas.android.com/repository/android/common/02" xmlns:ns3="http://schemas.android.com/repository/android/generic/02">
+            <localPackage path="ndk;27.3.13750724" obsolete="false">
+              <type-details xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="ns3:genericDetailsType"/>
+              <revision><major>27</major><minor>3</minor><micro>13750724</micro></revision>
+              <display-name>NDK (Side by side) 27.3.13750724</display-name>
+            </localPackage>
+          </ns2:repository>
+          XML
+          fi
+          test -e "$NDK_LINK/package.xml"
+
           {
             echo "ANDROID_HOME=$SDK_ROOT"
             echo "ANDROID_SDK_ROOT=$SDK_ROOT"
@@ -104,6 +130,7 @@ jobs:
             echo "ANDROID_NDK_ROOT=$NDK_ROOT"
             echo "ANDROID_NDK_HOME=$NDK_ROOT"
             echo "ANDROID_SETUP=true"
+            echo "ANDROID_API_LEVEL=$ANDROID_API_LEVEL"
             echo "JAVA_HOME=$JAVA_HOME"
             echo "HXCPP_COMPILE_CACHE=$RUNNER_TEMP/hxcpp_cache"
             echo "HXCPP_CACHE_MB=4096"
@@ -268,6 +295,119 @@ jobs:
             libvlc-dev libvlccore-dev \
             python3 python3-dev
 
+      - name: Install CPython Android cross-build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config xz-utils curl \
+            libssl-dev zlib1g-dev libffi-dev libbz2-dev liblzma-dev \
+            libreadline-dev libsqlite3-dev
+          python3 --version
+          make --version | head -n 1
+          pkg-config --version
+
+      - name: Cross-compile CPython for Android
+        timeout-minutes: 120
+        run: |
+          set -euo pipefail
+          PYTHON_MM="${CPYTHON_VERSION%.*}"
+          CPYTHON_SRC="$RUNNER_TEMP/Python-${CPYTHON_VERSION}"
+          rm -rf "$CPYTHON_SRC"
+          curl -Lf --retry 5 --retry-all-errors \
+            -o "$RUNNER_TEMP/Python-${CPYTHON_VERSION}.tar.xz" \
+            "https://www.python.org/ftp/python/${CPYTHON_VERSION}/Python-${CPYTHON_VERSION}.tar.xz"
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/Python-${CPYTHON_VERSION}.tar.xz"
+          cd "$CPYTHON_SRC/Android"
+
+          python3 android.py configure-build
+          python3 android.py make-build
+          python3 android.py pythoninfo-build
+
+          HOSTS=(aarch64-linux-android)
+          if [[ "$INCLUDE_ARMV7" == "true" ]]; then
+            HOSTS+=(arm-linux-androideabi)
+          fi
+
+          for host in "${HOSTS[@]}"; do
+            echo "::group::CPython cross build: $host"
+            python3 android.py configure-host "$host"
+            python3 android.py make-host "$host"
+            echo "::endgroup::"
+          done
+
+          for host in "${HOSTS[@]}"; do
+            prefix="$CPYTHON_SRC/cross-build/$host/prefix"
+            echo "=== $host prefix ==="
+            test -f "$prefix/include/python${PYTHON_MM}/Python.h"
+            test -f "$prefix/lib/libpython${PYTHON_MM}.so"
+            test -d "$prefix/lib/python${PYTHON_MM}/lib-dynload"
+            ls -la "$prefix/lib"
+            ls -la "$prefix/lib/python${PYTHON_MM}" | head -n 40
+          done
+
+      - name: Package Android CPython runtime
+        run: |
+          set -euo pipefail
+          PYTHON_MM="${CPYTHON_VERSION%.*}"
+          LIB_NAME="python${PYTHON_MM}"
+          if [[ "$PYTHON_MM" != "3.13" ]]; then
+            echo "PythonAssetUtil.java and python3.13.zip expect CPython 3.13.x (got ${CPYTHON_VERSION})." >&2
+            exit 1
+          fi
+
+          CPYTHON_SRC="$RUNNER_TEMP/Python-${CPYTHON_VERSION}"
+          STAGE="$RUNNER_TEMP/fnf-python-android"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/ndll/lib/Android"
+
+          stage_abi() {
+            local host="$1"
+            local suffix="$2"
+            local prefix="$CPYTHON_SRC/cross-build/$host/prefix"
+            local lib_dir="$prefix/lib"
+            echo "== Staging $host ($suffix) =="
+            test -f "$prefix/include/${LIB_NAME}/Python.h"
+            ls -la "$lib_dir"
+            for lib in "lib${LIB_NAME}.so" libcrypto_python.so libssl_python.so libsqlite3_python.so; do
+              test -f "$lib_dir/$lib"
+            done
+            cp -fL "$lib_dir/lib${LIB_NAME}.so" "$STAGE/ndll/lib/Android/lib${LIB_NAME}${suffix}"
+            for name in crypto_python ssl_python sqlite3_python; do
+              cp -fL "$lib_dir/lib${name}.so" "$STAGE/ndll/lib/Android/lib${name}${suffix}"
+            done
+          }
+
+          stage_abi aarch64-linux-android -64.so
+          STDLIB_DIRS=("$CPYTHON_SRC/cross-build/aarch64-linux-android/prefix/lib/${LIB_NAME}")
+
+          if [[ "$INCLUDE_ARMV7" == "true" ]]; then
+            stage_abi arm-linux-androideabi -v7.so
+            STDLIB_DIRS+=("$CPYTHON_SRC/cross-build/arm-linux-androideabi/prefix/lib/${LIB_NAME}")
+          fi
+
+          find "$STAGE/ndll" -type f -printf '%P %s bytes\n'
+          python3 scripts/package_android_python.py \
+            --output "$STAGE/python3.13.zip" \
+            --python-version "$PYTHON_MM" \
+            "${STDLIB_DIRS[@]}"
+          ls -la "$STAGE" "$STAGE/ndll/lib/Android"
+
+          {
+            echo "FNF_PYTHON_LIB_NAME=$LIB_NAME"
+            echo "FNF_PYTHON_STDLIB_ZIP=$STAGE/python3.13.zip"
+            echo "FNF_PYTHON_ANDROID_NDLL_DIR=$STAGE/ndll"
+            echo "FNF_PYTHON_INCLUDE_DIR_ARM64=$CPYTHON_SRC/cross-build/aarch64-linux-android/prefix/include/${LIB_NAME}"
+            echo "FNF_PYTHON_LIB_DIR_ARM64=$CPYTHON_SRC/cross-build/aarch64-linux-android/prefix/lib"
+          } >> "$GITHUB_ENV"
+
+          if [[ "$INCLUDE_ARMV7" == "true" ]]; then
+            {
+              echo "FNF_PYTHON_INCLUDE_DIR_ARMV7=$CPYTHON_SRC/cross-build/arm-linux-androideabi/prefix/include/${LIB_NAME}"
+              echo "FNF_PYTHON_LIB_DIR_ARMV7=$CPYTHON_SRC/cross-build/arm-linux-androideabi/prefix/lib"
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: Restore Lime host NDLL cache
         id: cache-lime-host
         continue-on-error: true
@@ -358,9 +498,10 @@ jobs:
           if [[ "$INCLUDE_ARMV7" != "true" ]]; then
             EXTRA_FLAGS="-arm64 -DEXCLUDE_ARMV7"
           fi
-          # Android has no cross-compiled CPython headers/libpython in this workflow yet,
-          # so build with embedded Python scripting disabled (vanilla behavior preserved).
-          DEFINES="-DNO_FEATURE_MOBILE_ADVERTISEMENTS -DNO_FEATURE_MOBILE_IAP -DNO_FEATURE_MOBILE_IAR -DNO_FEATURE_MOBILE_AGESIGNALS -DNO_FEATURE_NEWGROUNDS -DNO_PYTHON_SCRIPTING"
+          test -n "${FNF_PYTHON_STDLIB_ZIP:-}"
+          test -f "${FNF_PYTHON_STDLIB_ZIP}"
+          test -n "${FNF_PYTHON_ANDROID_NDLL_DIR:-}"
+          DEFINES="-DNO_FEATURE_MOBILE_ADVERTISEMENTS -DNO_FEATURE_MOBILE_IAP -DNO_FEATURE_MOBILE_IAR -DNO_FEATURE_MOBILE_AGESIGNALS -DNO_FEATURE_NEWGROUNDS"
           haxelib run lime build android -v -release $EXTRA_FLAGS $DEFINES
 
       - name: Save hxcpp compile cache
@@ -395,11 +536,78 @@ jobs:
 
           unzip -l "$OUT" > /tmp/apk-contents.txt
           grep -q 'lib/arm64-v8a/' /tmp/apk-contents.txt
+          grep -qE '[[:space:]]assets/python3\.13\.zip$' /tmp/apk-contents.txt
           if [[ "$INCLUDE_ARMV7" == "true" ]]; then
             grep -q 'lib/armeabi-v7a/' /tmp/apk-contents.txt
           elif grep -q 'lib/armeabi-v7a/' /tmp/apk-contents.txt; then
             echo "Note: APK also contains armeabi-v7a libraries."
           fi
+
+          LIB_SO="lib${FNF_PYTHON_LIB_NAME}.so"
+          READELF="$(find "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt" -path '*/bin/llvm-readelf' -print -quit)"
+          test -x "$READELF"
+
+          rm -rf /tmp/apk-check
+          mkdir -p /tmp/apk-check
+          unzip -p "$OUT" assets/python3.13.zip > /tmp/apk-check/python3.13.zip
+          unzip -q -o "$OUT" 'lib/arm64-v8a/*' -d /tmp/apk-check/arm64
+
+          verify_abi() {
+            local abi="$1"
+            local dir="$2"
+            local expected_machine="$3"
+            local libdir="$dir/lib/$abi"
+            for lib in "$LIB_SO" libcrypto_python.so libssl_python.so libsqlite3_python.so libApplicationMain.so; do
+              test -f "$libdir/$lib"
+            done
+            "$READELF" -h "$libdir/$LIB_SO" > "$dir/header-$LIB_SO.txt"
+            grep -q "Machine:.*$expected_machine" "$dir/header-$LIB_SO.txt"
+            "$READELF" -d "$libdir/$LIB_SO" > "$dir/dynamic-$LIB_SO.txt"
+            grep -q "SONAME.*\[$LIB_SO\]" "$dir/dynamic-$LIB_SO.txt"
+            "$READELF" -d "$libdir/libApplicationMain.so" > "$dir/dynamic-ApplicationMain.txt"
+            grep -q "NEEDED.*\[$LIB_SO\]" "$dir/dynamic-ApplicationMain.txt"
+            "$READELF" -d "$libdir/libcrypto_python.so" > "$dir/dynamic-crypto_python.txt"
+            grep -q "SONAME.*\[libcrypto_python\.so\]" "$dir/dynamic-crypto_python.txt"
+            "$READELF" -d "$libdir/libssl_python.so" > "$dir/dynamic-ssl_python.txt"
+            grep -q "SONAME.*\[libssl_python\.so\]" "$dir/dynamic-ssl_python.txt"
+            "$READELF" -d "$libdir/libsqlite3_python.so" > "$dir/dynamic-sqlite3_python.txt"
+            grep -q "SONAME.*\[libsqlite3_python\.so\]" "$dir/dynamic-sqlite3_python.txt"
+            if grep -a -E -q 'EightDPlugin|FNF8D_8D_ENGINE' "$libdir/libApplicationMain.so"; then
+              echo "8D audio artifacts found in $abi libApplicationMain.so" >&2
+              exit 1
+            fi
+          }
+
+          verify_abi arm64-v8a /tmp/apk-check/arm64 "AArch64"
+          if [[ "$INCLUDE_ARMV7" == "true" ]]; then
+            unzip -q -o "$OUT" 'lib/armeabi-v7a/*' -d /tmp/apk-check/armv7
+            verify_abi armeabi-v7a /tmp/apk-check/armv7 "ARM"
+          fi
+
+          python3 - <<'PY'
+          import os, zipfile
+
+          path = "/tmp/apk-check/python3.13.zip"
+          with zipfile.ZipFile(path) as zf:
+              bad = zf.testzip()
+              if bad is not None:
+                  raise SystemExit(f"corrupt stdlib zip entry: {bad}")
+              names = set(zf.namelist())
+              required = [
+                  "lib/python3.13/os.py",
+                  "lib/python3.13/encodings/__init__.py",
+                  "lib/python3.13/_sysconfigdata__android_aarch64-linux-android.py",
+              ]
+              if os.environ.get("INCLUDE_ARMV7") == "true":
+                  required.append("lib/python3.13/_sysconfigdata__android_arm-linux-androideabi.py")
+              for item in required:
+                  if item not in names:
+                      raise SystemExit(f"missing stdlib entry: {item}")
+              dynload = [n for n in names if n.startswith("lib/python3.13/lib-dynload/") and n.endswith(".so")]
+              if not dynload:
+                  raise SystemExit("stdlib zip has no lib-dynload extension modules")
+              print(f"Verified bundled stdlib zip: {len(names)} entries, {len(dynload)} extension modules")
+          PY
 
           APK_SHA256="$(sha256sum "$OUT" | awk '{print $1}')"
           printf '%s  %s\n' "$APK_SHA256" "$(basename "$OUT")" | tee "$OUT.sha256"
@@ -434,12 +642,14 @@ jobs:
 
           - FNF ref: \`${FNF_REF}\`
           - ABIs: \`${LIME_ARCH}\`
+          - CPython: \`${CPYTHON_VERSION}\` (embedded libpython + stdlib asset)
           - SHA-256: \`${{ steps.apk.outputs.apk_sha256 }}\`
 
           This APK is built from vanilla FNF v-slice (no 8D audio processing).
-          Embedded CPython scripting is present in the builder source, but disabled in the
-          Android APK with \`-DNO_PYTHON_SCRIPTING\` until a cross-compiled Android libpython
-          is wired into the build; see the repository README.
+          Embedded CPython ${CPYTHON_VERSION} is bundled for Python mods: shared libpython
+          libraries are packaged for each ABI and the standard library is extracted from
+          \`assets/python3.13.zip\` on first launch. Python \`.py\` scripts are discovered
+          through Polymod and run out of the box.
 
           Install on Android 9+ (allow installation from unknown sources if prompted).
           The package name is different from the official game, so it installs alongside it.

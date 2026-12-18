@@ -1,32 +1,40 @@
 # FNF v-slice + встроенный CPython — сборка APK через GitHub Actions
 
-Собирает **Friday Night Funkin' v-slice** (по умолчанию `v0.8.7`) для Android и содержит
-патч встроенного CPython для Python-модов. **8D-аудио в сборку не добавляется.**
+Собирает **Friday Night Funkin' v-slice** (по умолчанию `v0.8.7`) для Android со встроенным
+CPython для Python-модов. **8D-аудио в сборку не добавляется.**
 
 ## Что делает сборка
 
 1. Клонирует `FunkinCrew/Funkin` указанного тега и публичные сабмодули ассетов.
 2. Устанавливает Haxe-зависимости и применяет патч встроенного CPython-скриптинга
    (`scripts/apply_python_scripting.py`).
-3. Меняет `applicationId`, чтобы сборка ставилась рядом с официальной игрой:
+3. Кросс-компилирует настоящий **CPython `3.13.18`** под Android NDK официальным скриптом
+   `Android/android.py`: собирает build-Python для хоста, затем `arm64-v8a` (и `armeabi-v7a`,
+   если включён параметр) с внешними зависимостями (OpenSSL, SQLite, libffi, bzip2, xz).
+   Готовые `libpython3.13.so` и `lib{crypto,ssl,sqlite3}_python.so` упаковываются в `jniLibs`
+   через Lime NDLL, а стандартная библиотека (`stdlib` + `lib-dynload/*.so`) — в asset
+   `assets/python3.13.zip`.
+4. Меняет `applicationId`, чтобы сборка ставилась рядом с официальной игрой:
    `com.<ваш-github-логин>.fnfcpython`.
-4. Отключает рекламу, IAP/IAR, age signals и Newgrounds-интеграцию — для офлайн-сборки они не нужны.
-5. Собирает **release APK**, подписывает сгенерированным одноразовым ключом и публикует в GitHub Releases.
+5. Отключает рекламу, IAP/IAR, age signals и Newgrounds-интеграцию — для офлайн-сборки они не нужны.
+6. Собирает **release APK**, подписывает сгенерированным одноразовым ключом и публикует в GitHub Releases.
 
-Android APK сейчас собирается с `-DNO_PYTHON_SCRIPTING`: кросс-скомпилированного `libpython`
-под Android пока нет, поэтому в APK Python-хуки выключены, а игра ведёт себя как ванильная FNF.
-Подробности и список недостающего — в разделе «Android» ниже.
+В APK попадает реальный CPython C API (не MicroPython/Transcrypt/Brython и без внешнего
+процесса `python3`): при первом запуске `PythonAssetUtil` распаковывает stdlib из
+`assets/python3.13.zip` в `filesDir/python`, после чего `PythonScriptManager` инициализирует
+CPython через `PyConfig` (`home`, `argv`), а `.py`-скрипты из `mods` работают через Polymod
+из коробки.
 
 ## Запуск
 
-1. Откройте вкладку **Actions** → **Build FNF APK** → **Run workflow**.
+1. Откройте вкладку **Actions** → **Build FNF CPython APK** → **Run workflow**.
 2. Параметры:
    - `fnf_ref` — тег/ветка FNF (по умолчанию `v0.8.7`);
    - `include_armv7` — собрать ещё и 32-битную ARM-версию (дольше примерно в 2 раза).
 3. Готовый APK появится в **Releases** (тег `fnf-<номер сборки>`), а также временно в артефактах workflow.
 
 Сборка идёт на `ubuntu-latest`: Android SDK/NDK r29, JDK 17, Haxe 4.3.7, HaxeFlixel/Lime из `hmm.json`.
-Первый запуск обычно занимает **1,5–3 часа**, повторные — быстрее за счёт кэша.
+Первый запуск обычно занимает **2–3 часа** (включая кросс-сборку CPython), повторные — быстрее за счёт кэша.
 
 В том же workflow есть отдельная job **Linux host build + CPython smoke test**: она собирает
 Linux-таргет `cpp` с реально встроенным CPython, проверяет `ldd`/`readelf` на `libpython` и
@@ -55,10 +63,19 @@ Transcrypt, Brython и без запуска внешнего процесса `
 
 1. Копирует мост в `fnf/source/funkin/modding/python/`:
    `CPythonExtern.hx`, `PythonConversion.hx`, `PythonScript.hx`, `PythonScriptManager.hx`,
-   `fnf_python_bridge.h`, `fnf_python_bridge.cpp`, `Build.xml`.
-2. Патчит `project.hxp`: находит заголовки и библиотеку CPython (`python3-dev`/`python3-config`
-   или переменные `FNF_PYTHON_INCLUDE_DIR`, `FNF_PYTHON_LIB_DIR`, `FNF_PYTHON_LIB_NAME`),
-   выставляет haxedef `python_scripting` и переменные окружения для `Build.xml`.
+   `fnf_python_bridge.h`, `fnf_python_bridge.cpp`, `Build.xml`, а также Android-хелпер
+   `funkin/util/PythonAssetUtil.java` в `fnf/source/funkin/external/android/java/`.
+2. Патчит `project.hxp`:
+   - для desktop (`linux`/`macos`/`windows`) находит заголовки и библиотеку CPython
+     (`python3-dev`/`python3-config` или переменные `FNF_PYTHON_INCLUDE_DIR`,
+     `FNF_PYTHON_LIB_DIR`, `FNF_PYTHON_LIB_NAME`);
+   - для Android использует переменные `FNF_PYTHON_LIB_NAME`, `FNF_PYTHON_STDLIB_ZIP`,
+     `FNF_PYTHON_ANDROID_NDLL_DIR`, `FNF_PYTHON_INCLUDE_DIR_ARM64`, `FNF_PYTHON_LIB_DIR_ARM64`
+     (и `_ARMV7`-аналоги, если armv7 не исключён через `-DEXCLUDE_ARMV7`), проверяет наличие
+     `Python.h`, `libpython*.so` и NDLL-файлов, регистрирует NDLL `python3.13`,
+     `crypto_python`, `ssl_python`, `sqlite3_python` для копирования в `jniLibs` и добавляет
+     asset `python3.13.zip`;
+   - выставляет haxedef `python_scripting` и переменные окружения для `Build.xml`.
    При `-DNO_PYTHON_SCRIPTING` CPython не требуется, пакет `funkin.modding.python.*`
    исключается из сборки, и игра ведёт себя как ванильная.
 3. Патчит `InitState.hx` (однократная инициализация CPython в `PythonScriptManager.init()`),
@@ -133,7 +150,12 @@ LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null SDL_VIDEODRIVER=x11 \
 Под software-рендерингом (llvmpipe) старт до `PlayState` занимает около двух минут — это
 ожидаемо для headless-стенда.
 
-Без Python-скриптинга (например, для Android APK, где пока нет кросс-скомпилированного `libpython`):
+Жизненный цикл CPython: на Android `PyConfig` задаёт `home` (распакованный stdlib) и `argv`,
+`write_bytecode = 0`; на desktop используется `Py_InitializeEx(0)`. После инициализации GIL
+освобождается (`PyEval_SaveThread()`), каждый вход из Haxe в Python берёт GIL через
+`PyGILState_Ensure/Release`, при выходе вызывается `Py_FinalizeEx`.
+
+Без Python-скриптинга (ванильная сборка без `libpython` и моста):
 
 ```bash
 haxelib run lime build linux -debug -DNO_PYTHON_SCRIPTING -DSONG=bopeebo
@@ -141,18 +163,44 @@ haxelib run lime build linux -debug -DNO_PYTHON_SCRIPTING -DSONG=bopeebo
 
 При `-DNO_PYTHON_SCRIPTING` CPython не ищется и не линкуется, пакет `funkin.modding.python.*`
 исключается из Haxe-сборки, в `ldd`/`readelf` бинарника нет `libpython`/моста, а игра работает
-как ванильная.
+как ванильная. Этим же флагом можно собрать Android без Python (тогда не требуются
+`FNF_PYTHON_*` и stdlib-ассет).
 
 ### Android
 
-Android-сборка в workflow собирается с `-DNO_PYTHON_SCRIPTING`. Чтобы включить Python в APK,
-нужно отдельно собрать CPython под нужные ABI Android NDK. Сейчас в workflow этого нет, не хватает:
+Android-сборка в workflow (`Build FNF CPython APK`) включает Python по умолчанию:
 
-- headers CPython для Android NDK;
-- кросс-скомпилированной `libpython3.X.so` под `arm64-v8a` (и `armeabi-v7a`, если включён);
-- stdlib CPython (`json`, `math`, `random`, `dataclasses` и т.д.) в APK/assets и настройки
-  `PyConfig`/`PYTHONHOME` под Android;
-- окружения `FNF_PYTHON_INCLUDE_DIR`, `FNF_PYTHON_LIB_DIR`, `FNF_PYTHON_LIB_NAME` для шага сборки.
+- **Кросс-сборка CPython.** Скачивается исходник CPython `3.13.18`; NDK r29 из
+  `nttld/setup-ndk` пробрасывается в `$ANDROID_HOME/ndk/27.3.13750724` (симлинк + маркер
+  `package.xml`), чтобы официальный `Android/android-env.sh` не скачивал NDK 27.3 через
+  `sdkmanager`. С `ANDROID_API_LEVEL=28` выполняются `android.py configure-build`,
+  `make-build`, `pythoninfo-build`, затем для каждого ABI `configure-host`/`make-host`
+  (`aarch64-linux-android`, при `include_armv7=true` также `arm-linux-androideabi`).
+  Зависимости (`bzip2`, `libffi`, `openssl`, `sqlite`, `xz`) скачиваются из
+  `beeware/cpython-android-source-deps`.
+- **Упаковка runtime.** `scripts/package_android_python.py` собирает единый
+  `python3.13.zip` с корнем `lib/python3.13/` (stdlib + `lib-dynload/*.so` для выбранных ABI,
+  без `__pycache__`, `test`, `idlelib`, `tkinter`, `ensurepip`, `venv`, `site-packages`,
+  `config-*`), проверяет целостность и наличие `os.py`, `encodings/__init__.py`,
+  `lib-dynload` и `_sysconfigdata__android_*.py`. `libpython3.13.so` и
+  `lib{crypto,ssl,sqlite3}_python.so` стейджатся как NDLL (`-64.so` / `-v7.so`).
+- **В APK.** Lime копирует NDLL в `jniLibs/<abi>/lib<name>.so` и asset в
+  `assets/python3.13.zip`; `GameActivity.getLibraries()` загружает `python3.13`,
+  `crypto_python`, `ssl_python`, `sqlite3_python` до `ApplicationMain`.
+- **При запуске.** `PythonAssetUtil.preparePythonHome()` (JNI из `PythonScriptManager.init()`)
+  задаёт `TMPDIR` в `cacheDir`, безопасно (с zip-slip проверкой) распаковывает
+  `assets/python3.13.zip` в `filesDir/python` и проверяет sentinel
+  `lib/python3.13/encodings/__init__.py`, затем `fnfpy_set_home()` передаёт путь в
+  `PyConfig.home`. Скрипты и `lib-dynload` загружаются из `filesDir/python`.
+- **ABI.** По умолчанию только `arm64-v8a` (`-arm64 -DEXCLUDE_ARMV7`); с `include_armv7=true`
+  собираются `arm64-v8a` и `armeabi-v7a`. Проверка APK в workflow проверяет наличие
+  `libpython3.13.so`/`lib*_python.so`, `libApplicationMain.so` с `NEEDED libpython3.13.so`,
+  `assets/python3.13.zip` и отсутствие 8D-артефактов.
+
+Для локальной Android-сборки с Python задайте `FNF_PYTHON_LIB_NAME=python3.13`,
+`FNF_PYTHON_STDLIB_ZIP=<path>/python3.13.zip`, `FNF_PYTHON_ANDROID_NDLL_DIR=<stage>/ndll`,
+`FNF_PYTHON_INCLUDE_DIR_ARM64`, `FNF_PYTHON_LIB_DIR_ARM64` (и `_ARMV7` для armv7), а также
+`ANDROID_SETUP=true` и пути SDK/NDK, после чего `haxelib run lime build android -release`.
 
 ### Smoke-тест
 
