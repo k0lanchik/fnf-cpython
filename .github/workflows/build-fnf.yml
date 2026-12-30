@@ -559,6 +559,7 @@ jobs:
             --ks-key-alias "$KEYSTORE_ALIAS" \
             --ks-pass env:KEYSTORE_PASSWORD \
             --key-pass env:KEYSTORE_PASSWORD \
+            --min-sdk-version 21 \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
@@ -585,7 +586,10 @@ jobs:
 
           # Read-only checks only: nothing here may modify the signed APK.
           "$ZIPALIGN" -c -P 16 4 "$OUT"
-          "$APKSIGNER" verify --verbose --print-certs "$OUT" | tee /tmp/apksigner.txt
+          # --min-sdk-version 21 makes apksigner verify every scheme (v1/v2/v3).
+          # Without it, verify uses the manifest minSdk (28) and only checks v3,
+          # reporting v1/v2 as false even though those signatures are present.
+          "$APKSIGNER" verify --min-sdk-version 21 --verbose --print-certs "$OUT" | tee /tmp/apksigner.txt
           grep -q '^Verified using v1 scheme (JAR signing): true' /tmp/apksigner.txt
           grep -q '^Verified using v2 scheme (APK Signature Scheme v2): true' /tmp/apksigner.txt
           grep -q '^Verified using v3 scheme (APK Signature Scheme v3): true' /tmp/apksigner.txt
